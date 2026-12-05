@@ -1,0 +1,24 @@
+{
+  "name": "@skillforge/db",
+  "version": "0.1.0",
+  "description": "Durable relational SQLite store and repository interfaces for SkillForge.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@skillforge/core": "workspace:*",
+    "semver": "7.8.6",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/semver": "7.8.0"
+  }
+}

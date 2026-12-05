@@ -1,0 +1,220 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { SqliteSkillStore } from "@skillforge/db";
+import { EvaluationWorkerClient } from "@skillforge/worker";
+import { createApp } from "../src/app.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, "../../..");
+
+function createTestServer(customFetch?: typeof fetch) {
+  const store = new SqliteSkillStore(":memory:");
+  store.seedIfEmpty();
+  const app = createApp({
+    store,
+    workerClient: new EvaluationWorkerClient({ timeoutMs: 10000 }),
+    allowedImportRoot: repoRoot,
+    sampleRepoDir: path.join(repoRoot, "fixtures/sample-repo"),
+    fetchImpl: customFetch,
+  });
+  return { app, store };
+}
+
+describe("@skillforge/server full API & acceptance flow", () => {
+  it("completes the end-to-end sample import -> edit -> validate -> evaluate -> graph -> pack -> verify roundtrip", async () => {
+    const { app, store } = createTestServer();
+
+    // 1. Health & Schema
+    const healthRes = await app.request("/api/health");
+    expect(healthRes.status).toBe(200);
+    const health = (await healthRes.json()) as {
+      ok: boolean;
+      sandbox: { mode: string };
+    };
+    expect(health.ok).toBe(true);
+    expect(["static-only", "container-isolated"]).toContain(health.sandbox.mode);
+
+    const schemaRes = await app.request("/api/schema");
+    expect(schemaRes.status).toBe(200);
+
+    // 2. Import bundled sample-repo fixture
+    const sampleRes = await app.request("/api/import/sample", { method: "POST" });
+    expect(sampleRes.status).toBe(200);
+    const sampleData = (await sampleRes.json()) as {
+      report: {
+        executionPerformed: boolean;
+        proposedSkills: Array<Record<string, unknown>>;
+      };
+    };
+    expect(sampleData.report.executionPerformed).toBe(false);
+    expect(sampleData.report.proposedSkills.length).toBeGreaterThanOrEqual(3);
+
+    const candidate =
+      sampleData.report.proposedSkills.find((s) => s.id === "api-idempotency-guard") ??
+      sampleData.report.proposedSkills[0]!;
+    const skillId = String(candidate.id);
+    const initialVersion = String(candidate.version);
+
+    // 3. Save proposed skill
+    const createRes = await app.request("/api/skills", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        manifest: candidate,
+        changelog: "Imported from sample-repo",
+      }),
+    });
+    expect(createRes.status).toBe(201);
+
+    // 4. Edit and bump version, then check diff
+    const updatedManifest = {
+      ...candidate,
+      version: "1.2.0",
+      instructions: {
+        ...(candidate.instructions as Record<string, unknown>),
+        markdown: `${String((candidate.instructions as { markdown: string }).markdown)}\n- Verified idempotency headers in middleware.`,
+      },
+    };
+    const updateRes = await app.request(`/api/skills/${skillId}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        manifest: updatedManifest,
+        changelog: "Added middleware verification step",
+      }),
+    });
+    expect(updateRes.status).toBe(200);
+
+    const diffRes = await app.request(
+      `/api/skills/${skillId}/diff?from=${encodeURIComponent(initialVersion)}&to=1.2.0`,
+    );
+    expect(diffRes.status).toBe(200);
+    const diffData = (await diffRes.json()) as {
+      diff: { instructionDiff: Array<{ type: string }> };
+    };
+    expect(diffData.diff.instructionDiff.some((l) => l.type === "added")).toBe(true);
+
+    // 5. Evaluate inside isolated worker
+    const evalRes = await app.request(`/api/skills/${skillId}/evaluate`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ benchmarkId: "core-skill-quality", seed: 42 }),
+    });
+    expect(evalRes.status).toBe(200);
+    const evalData = (await evalRes.json()) as {
+      workerPid: number;
+      report: { metrics: { compositeScore: number } };
+    };
+    expect(evalData.workerPid).not.toBe(process.pid);
+    expect(evalData.report.metrics.compositeScore).toBeGreaterThan(70);
+
+    // 6. Inspect dependency graph
+    const graphRes = await app.request("/api/graph");
+    expect(graphRes.status).toBe(200);
+    const graphData = (await graphRes.json()) as {
+      graph: { nodes: Array<{ skillId?: string }> };
+    };
+    expect(graphData.graph.nodes.some((n) => n.skillId === skillId)).toBe(true);
+
+    // 7. Pack and re-import verify
+    const packRes = await app.request(`/api/skills/${skillId}/pack`, {
+      method: "POST",
+    });
+    expect(packRes.status).toBe(200);
+    const packData = (await packRes.json()) as {
+      packageFilename: string;
+      archiveBase64: string;
+    };
+    expect(packData.packageFilename).toContain(skillId);
+
+    const verifyRes = await app.request("/api/packages/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ archiveBase64: packData.archiveBase64 }),
+    });
+    expect(verifyRes.status).toBe(200);
+    const verifyData = (await verifyRes.json()) as {
+      verifyResult: {
+        integrityVerified: boolean;
+        skill: { id: string; version: string };
+      };
+    };
+    expect(verifyData.verifyResult.integrityVerified).toBe(true);
+    expect(verifyData.verifyResult.skill.id).toBe(skillId);
+    expect(verifyData.verifyResult.skill.version).toBe("1.2.0");
+
+    store.close();
+  });
+
+  it("blocks SSRF GitHub hosts, path escapes on local import, and imports mocked GitHub public repo safely", async () => {
+    const mockFetch: typeof fetch = async (input) => {
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url === "https://api.github.com/repos/acme/demo-skills") {
+        return new Response(JSON.stringify({ default_branch: "main", private: false }), {
+          status: 200,
+        });
+      }
+      if (url.includes("/git/trees/main")) {
+        return new Response(
+          JSON.stringify({
+            tree: [
+              { path: "SKILL.md", type: "blob", size: 120 },
+              { path: "package.json", type: "blob", size: 80 },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/SKILL.md")) {
+        return new Response(
+          "---\nname: Remote Demo Skill\nversion: 1.0.0\ndescription: Safely parsed remote skill from mocked GitHub.\n---\n# Remote Demo Skill\nValidate configs cleanly.",
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/package.json")) {
+        return new Response('{"name":"demo-skills","devDependencies":{"vitest":"5.0.0"}}', {
+          status: 200,
+        });
+      }
+      return new Response("Not found", { status: 404 });
+    };
+
+    const { app, store } = createTestServer(mockFetch);
+
+    // SSRF rejection
+    const ssrfRes = await app.request("/api/import/github", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: "http://127.0.0.1:8080/internal/repo" }),
+    });
+    expect(ssrfRes.status).toBe(400);
+
+    // Local import traversal rejection
+    const escapeRes = await app.request("/api/import/local", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ directoryPath: "../../../../etc" }),
+    });
+    expect(escapeRes.status).toBe(403);
+
+    // Valid mocked public GitHub import
+    const ghRes = await app.request("/api/import/github", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: "https://github.com/acme/demo-skills" }),
+    });
+    expect(ghRes.status).toBe(200);
+    const ghData = (await ghRes.json()) as {
+      report: {
+        executionPerformed: boolean;
+        proposedSkills: Array<{ id: string }>;
+      };
+    };
+    expect(ghData.report.executionPerformed).toBe(false);
+    expect(ghData.report.proposedSkills.some((s) => s.id === "remote-demo-skill")).toBe(true);
+
+    store.close();
+  });
+});

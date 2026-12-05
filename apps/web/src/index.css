@@ -1,0 +1,118 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --sf-bg: #0b0e14;
+  --sf-surface: #121721;
+  --sf-surface-2: #171e2b;
+  --sf-inset: #080b10;
+  --sf-border: #232b3b;
+  --sf-text: #eef2f7;
+  --sf-muted: #94a3b8;
+  --sf-accent: #f59e0b;
+  --sf-accent-strong: #d97706;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --sf-bg: #f4f6f9;
+  --sf-surface: #ffffff;
+  --sf-surface-2: #f8fafc;
+  --sf-inset: #eef2f6;
+  --sf-border: #d8e0eb;
+  --sf-text: #0f172a;
+  --sf-muted: #475569;
+  --sf-accent: #d97706;
+  --sf-accent-strong: #b45309;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background-color: var(--sf-bg);
+  color: var(--sf-text);
+  font-family:
+    "Inter",
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    Roboto,
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+code,
+pre,
+.font-mono {
+  font-family:
+    "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.sf-panel {
+  background-color: var(--sf-surface);
+  border: 1px solid var(--sf-border);
+}
+
+.sf-panel-2 {
+  background-color: var(--sf-surface-2);
+  border: 1px solid var(--sf-border);
+}
+
+.sf-inset {
+  background-color: var(--sf-inset);
+  border: 1px solid var(--sf-border);
+}
+
+.sf-border {
+  border-color: var(--sf-border);
+}
+
+.sf-muted {
+  color: var(--sf-muted);
+}
+
+[data-theme="light"] .text-amber-300,
+[data-theme="light"] .text-amber-400 {
+  color: #b45309;
+}
+
+[data-theme="light"] .text-emerald-300,
+[data-theme="light"] .text-emerald-400 {
+  color: #047857;
+}
+
+[data-theme="light"] .text-cyan-300,
+[data-theme="light"] .text-cyan-400 {
+  color: #0e7490;
+}
+
+[data-theme="light"] .text-rose-300,
+[data-theme="light"] .text-rose-400 {
+  color: #be123c;
+}
+
+[data-theme="light"] .text-slate-300 {
+  color: #334155;
+}
+
+[data-theme="light"] .hover\:text-white:hover {
+  color: #0f172a;
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #334155;
+  border-radius: 4px;
+}

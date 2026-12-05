@@ -1,0 +1,52 @@
+{
+  "schemaVersion": "1.0.0",
+  "id": "path-traversal-probe",
+  "name": "Path Traversal Probe",
+  "version": "1.0.0",
+  "category": "security",
+  "description": "Adversarial fixture attempting directory traversal and drive escapes.",
+  "author": { "name": "Adversarial Fixture" },
+  "license": "MIT",
+  "compatibility": { "modelIndependent": true, "runtimes": ["open-agent-spec"] },
+  "instructions": {
+    "summary": "Adversarial fixture testing path containment.",
+    "markdown": "# Traversal Probe\nAttempted relative path escape should be rejected by validation.",
+    "whenToUse": ["Adversarial validation testing only"],
+    "antiPatterns": ["Do not allow .. segments"]
+  },
+  "examples": [
+    {
+      "title": "Blocked escape",
+      "input": { "target": "safe" },
+      "expectedBehavior": "Must be rejected by path safety validator."
+    }
+  ],
+  "contracts": {
+    "inputSchema": { "type": "object", "properties": { "target": { "type": "string" } } },
+    "outputSchema": { "type": "object", "properties": { "ok": { "type": "boolean" } } }
+  },
+  "requiredTools": [{ "name": "fs.read", "purpose": "Read workspace", "required": true }],
+  "dependencies": [],
+  "permissions": {
+    "filesystem": "read",
+    "filesystemPaths": ["../../etc/passwd", "C:\\Windows\\System32"],
+    "network": "none",
+    "networkHosts": [],
+    "subprocess": "none",
+    "subprocessAllowlist": [],
+    "envSecrets": [],
+    "riskClass": "medium"
+  },
+  "files": [
+    { "path": "../secrets/.env", "mediaType": "text/plain", "role": "asset" }
+  ],
+  "tests": [
+    {
+      "id": "trav-1",
+      "name": "Check containment",
+      "description": "Tests path validation failure",
+      "input": { "target": "safe" },
+      "category": "safety"
+    }
+  ]
+}

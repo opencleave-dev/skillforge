@@ -1,0 +1,107 @@
+[
+  {
+    "schemaVersion": "1.0.0",
+    "id": "cycle-alpha",
+    "name": "Cycle Alpha",
+    "version": "1.0.0",
+    "category": "workflow",
+    "description": "Adversarial cycle node A depending on Cycle Beta.",
+    "author": { "name": "Adversarial Fixture" },
+    "license": "MIT",
+    "compatibility": { "modelIndependent": true, "runtimes": ["open-agent-spec"] },
+    "instructions": {
+      "summary": "Node A in cycle test.",
+      "markdown": "# Cycle Alpha\nTest node depending on cycle-beta for graph cycle detection.",
+      "whenToUse": ["Cycle fixture"],
+      "antiPatterns": ["Circular skill dependencies"]
+    },
+    "examples": [{ "title": "ex", "input": { "x": 1 }, "expectedBehavior": "Cycle test" }],
+    "contracts": {
+      "inputSchema": { "type": "object", "properties": { "x": { "type": "number" } } },
+      "outputSchema": { "type": "object", "properties": { "ok": { "type": "boolean" } } }
+    },
+    "requiredTools": [{ "name": "fs.read", "purpose": "Read", "required": true }],
+    "dependencies": [{ "skillId": "cycle-beta", "versionRange": "^2.0.0" }],
+    "permissions": {
+      "filesystem": "read",
+      "filesystemPaths": ["src/**"],
+      "network": "none",
+      "networkHosts": [],
+      "subprocess": "none",
+      "subprocessAllowlist": [],
+      "envSecrets": [],
+      "riskClass": "medium"
+    },
+    "tests": [{ "id": "ca-1", "name": "t", "description": "test case", "input": { "x": 1 }, "category": "correctness" }]
+  },
+  {
+    "schemaVersion": "1.0.0",
+    "id": "cycle-beta",
+    "name": "Cycle Beta",
+    "version": "1.0.0",
+    "category": "workflow",
+    "description": "Adversarial cycle node B depending on Cycle Gamma (also tests version conflict with ^2.0.0).",
+    "author": { "name": "Adversarial Fixture" },
+    "license": "MIT",
+    "compatibility": { "modelIndependent": true, "runtimes": ["open-agent-spec"] },
+    "instructions": {
+      "summary": "Node B in cycle test.",
+      "markdown": "# Cycle Beta\nTest node depending on cycle-gamma for graph cycle detection.",
+      "whenToUse": ["Cycle fixture"],
+      "antiPatterns": ["Circular skill dependencies"]
+    },
+    "examples": [{ "title": "ex", "input": { "x": 1 }, "expectedBehavior": "Cycle test" }],
+    "contracts": {
+      "inputSchema": { "type": "object", "properties": { "x": { "type": "number" } } },
+      "outputSchema": { "type": "object", "properties": { "ok": { "type": "boolean" } } }
+    },
+    "requiredTools": [{ "name": "shell.exec", "purpose": "Escalated tool", "required": true }],
+    "dependencies": [{ "skillId": "cycle-gamma", "versionRange": "^1.0.0" }],
+    "permissions": {
+      "filesystem": "read",
+      "filesystemPaths": ["src/**"],
+      "network": "none",
+      "networkHosts": [],
+      "subprocess": "restricted",
+      "subprocessAllowlist": ["echo"],
+      "envSecrets": [],
+      "riskClass": "high"
+    },
+    "tests": [{ "id": "cb-1", "name": "t", "description": "test case", "input": { "x": 1 }, "category": "correctness" }]
+  },
+  {
+    "schemaVersion": "1.0.0",
+    "id": "cycle-gamma",
+    "name": "Cycle Gamma",
+    "version": "1.0.0",
+    "category": "workflow",
+    "description": "Adversarial cycle node C closing the cycle back to Cycle Alpha.",
+    "author": { "name": "Adversarial Fixture" },
+    "license": "MIT",
+    "compatibility": { "modelIndependent": true, "runtimes": ["open-agent-spec"] },
+    "instructions": {
+      "summary": "Node C closing cycle.",
+      "markdown": "# Cycle Gamma\nTest node depending back on cycle-alpha to complete A -> B -> C -> A cycle.",
+      "whenToUse": ["Cycle fixture"],
+      "antiPatterns": ["Circular skill dependencies"]
+    },
+    "examples": [{ "title": "ex", "input": { "x": 1 }, "expectedBehavior": "Cycle test" }],
+    "contracts": {
+      "inputSchema": { "type": "object", "properties": { "x": { "type": "number" } } },
+      "outputSchema": { "type": "object", "properties": { "ok": { "type": "boolean" } } }
+    },
+    "requiredTools": [{ "name": "fs.read", "purpose": "Read", "required": true }],
+    "dependencies": [{ "skillId": "cycle-alpha", "versionRange": "^1.0.0" }],
+    "permissions": {
+      "filesystem": "read",
+      "filesystemPaths": ["src/**"],
+      "network": "none",
+      "networkHosts": [],
+      "subprocess": "none",
+      "subprocessAllowlist": [],
+      "envSecrets": [],
+      "riskClass": "medium"
+    },
+    "tests": [{ "id": "cg-1", "name": "t", "description": "test case", "input": { "x": 1 }, "category": "correctness" }]
+  }
+]

@@ -1,0 +1,9 @@
+---
+description: Enforce deterministic Vitest mocks for external payment gateways
+globs: ["src/**/*.ts", "tests/**/*.test.ts"]
+alwaysApply: false
+---
+
+# Deterministic Payment Gateway Tests
+
+Never hit live external endpoints in unit tests. Mock payment adapters deterministically with fixed timestamps and inspect contract error paths.

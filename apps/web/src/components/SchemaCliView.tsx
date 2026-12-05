@@ -13,12 +13,24 @@ const CLI_EXAMPLES = [
     cmd: "pnpm cli inspect pr-review-gatekeeper",
   },
   {
-    title: "Run isolated worker benchmark evaluation",
+    title: "Run isolated worker benchmark evaluation (or --adapter llm)",
     cmd: "pnpm cli test pr-review-gatekeeper --benchmark core-skill-quality --seed 42",
   },
   {
-    title: "Pack checksummed .skillpack.zip release bundle",
-    cmd: "pnpm cli pack pr-review-gatekeeper --out ./dist/pr-review.skillpack.zip",
+    title: "Generate an Ed25519 signing keypair",
+    cmd: "pnpm cli keygen --out-dir ./keys",
+  },
+  {
+    title: "Pack checksummed and signed .skillpack.zip release bundle",
+    cmd: "pnpm cli pack pr-review-gatekeeper --sign ./keys/skillforge-private.pem --out ./dist/pr-review.skillpack.zip",
+  },
+  {
+    title: "Verify archive checksums and Ed25519 signature",
+    cmd: "pnpm cli verify ./dist/pr-review.skillpack.zip --pubkey ./keys/skillforge-public.pem",
+  },
+  {
+    title: "Generate transitive dependency lockfile (skillforge.lock.json)",
+    cmd: "pnpm cli lock pr-review-gatekeeper --out ./skillforge.lock.json",
   },
   {
     title: "Export skill to Cursor, AGENTS.md, SKILL.md, or MCP",

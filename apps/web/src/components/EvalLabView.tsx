@@ -2,13 +2,22 @@ import { useEffect, useState } from "react";
 import type {
   BenchmarkSuite,
   EvaluationReport,
+  EvaluationTrendPoint,
   ModelAdapterInfo,
   SandboxStatus,
   SkillCatalogRecord,
 } from "@skillforge/core";
-import { CheckCircle2, Cpu, FlaskConical, Play, ShieldAlert, XCircle } from "lucide-react";
+import {
+  CheckCircle2,
+  Cpu,
+  FlaskConical,
+  Play,
+  ShieldAlert,
+  TrendingUp,
+  XCircle,
+} from "lucide-react";
 import { api } from "../lib/api.js";
-import { RadarMetricsChart } from "./Charts.js";
+import { EvaluationTrendChart, RadarMetricsChart } from "./Charts.js";
 
 export function EvalLabView({
   skills,
@@ -26,7 +35,9 @@ export function EvalLabView({
   const [skillId, setSkillId] = useState(() => initialSkillId ?? skills[0]?.skill.id ?? "");
   const [benchmarkId, setBenchmarkId] = useState("core-skill-quality");
   const [seed, setSeed] = useState(42);
+  const [adapterMode, setAdapterMode] = useState<"deterministic" | "llm">("deterministic");
   const [suites, setSuites] = useState<BenchmarkSuite[]>([]);
+  const [trends, setTrends] = useState<EvaluationTrendPoint[]>([]);
   const [report, setReport] = useState<EvaluationReport | null>(
     () =>
       skills.find((s) => s.skill.id === (initialSkillId ?? skills[0]?.skill.id))
@@ -54,14 +65,26 @@ export function EvalLabView({
       .catch(() => {});
   }, []);
 
+  useEffect(() => {
+    if (!skillId) return;
+    api
+      .getEvaluationTrends(skillId)
+      .then((res) => setTrends(res.trends))
+      .catch(() => {});
+  }, [skillId]);
+
+  const llmConfigured = modelAdapters.some((m) => m.mode === "llm-configured" && m.configured);
+
   async function runEval() {
     if (!skillId) return;
     setBusy(true);
     setError(null);
     try {
-      const res = await api.evaluateSkill(skillId, { benchmarkId, seed });
+      const res = await api.evaluateSkill(skillId, { benchmarkId, seed, adapterMode });
       setReport(res.report);
       setWorkerPid(res.workerPid);
+      const tRes = await api.getEvaluationTrends(skillId);
+      setTrends(tRes.trends);
       await onEvaluated();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Evaluation failed");
@@ -80,7 +103,7 @@ export function EvalLabView({
     <div className="space-y-5">
       {/* Control Bar */}
       <div className="sf-panel rounded-xl p-4 flex flex-wrap items-end justify-between gap-3">
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 flex-1 min-w-[260px]">
+        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 flex-1 min-w-[260px]">
           <div>
             <label className="block text-[11px] sf-muted mb-1">Target Skill</label>
             <select
@@ -124,6 +147,20 @@ export function EvalLabView({
               aria-label="Evaluation seed"
               className="w-full sf-inset rounded-lg px-2.5 py-2 text-xs font-mono"
             />
+          </div>
+          <div>
+            <label className="block text-[11px] sf-muted mb-1">Evaluation Adapter</label>
+            <select
+              value={adapterMode}
+              onChange={(e) => setAdapterMode(e.target.value as "deterministic" | "llm")}
+              aria-label="Evaluation adapter mode"
+              className="w-full sf-inset rounded-lg px-2.5 py-2 text-xs font-mono"
+            >
+              <option value="deterministic">deterministic-builtin</option>
+              <option value="llm" disabled={!llmConfigured}>
+                {llmConfigured ? "llm-configured (active)" : "llm (env key unset)"}
+              </option>
+            </select>
           </div>
         </div>
 
@@ -240,15 +277,30 @@ export function EvalLabView({
           </div>
 
           {/* Confidence & Limitations */}
-          <div className="sf-panel rounded-xl p-4 space-y-1.5 border-l-4 border-l-amber-500">
-            <div className="text-xs font-semibold">
-              Confidence & Limitations ({report.confidence.level})
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <div className="lg:col-span-6 sf-panel rounded-xl p-4 space-y-1.5 border-l-4 border-l-amber-500">
+              <div className="text-xs font-semibold">
+                Confidence & Limitations ({report.confidence.level})
+              </div>
+              <ul className="list-disc pl-5 text-xs sf-muted space-y-1">
+                {report.confidence.limitations.map((lim, i) => (
+                  <li key={i}>{lim}</li>
+                ))}
+              </ul>
             </div>
-            <ul className="list-disc pl-5 text-xs sf-muted space-y-1">
-              {report.confidence.limitations.map((lim, i) => (
-                <li key={i}>{lim}</li>
-              ))}
-            </ul>
+
+            <div className="lg:col-span-6 sf-panel rounded-xl p-4 space-y-2">
+              <div className="flex items-center justify-between text-xs font-semibold">
+                <span className="flex items-center gap-1.5">
+                  <TrendingUp className="w-3.5 h-3.5 text-amber-400" />
+                  Evaluation History Trend ({trends.length} run{trends.length === 1 ? "" : "s"})
+                </span>
+                <span className="font-mono text-[10px] sf-muted">
+                  Amber: Composite • Cyan: Safety
+                </span>
+              </div>
+              <EvaluationTrendChart points={trends} />
+            </div>
           </div>
 
           {/* Runtime Compatibility + Case Results */}

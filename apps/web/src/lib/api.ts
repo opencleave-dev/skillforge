@@ -1,13 +1,18 @@
 import type {
   BenchmarkSuite,
+  ContractTestResult,
   DependencyGraphReport,
   EvaluationReport,
+  EvaluationTrendPoint,
   ExportTarget,
   ModelAdapterInfo,
+  PackageSignature,
   RepoAnalysisReport,
   SandboxStatus,
+  SigningKeyPair,
   SkillCatalogRecord,
   SkillDiffReport,
+  SkillLockfile,
   SkillPackage,
   SkillVersionRecord,
   ValidationResult,
@@ -17,6 +22,7 @@ export interface HealthResponse {
   ok: boolean;
   service: string;
   version: string;
+  storeDriver?: string;
   sandbox: SandboxStatus;
   modelAdapters: ModelAdapterInfo[];
 }
@@ -25,6 +31,10 @@ export interface VerifyPackageResult {
   skill: SkillPackage;
   integrityVerified: boolean;
   checksumErrors: string[];
+  signaturePresent: boolean;
+  signatureVerified: boolean;
+  signerFingerprint?: string;
+  signatureErrors: string[];
   validation: ValidationResult;
   filesFound: string[];
 }
@@ -130,7 +140,14 @@ export const api = {
       adapters: ModelAdapterInfo[];
     }>("/api/benchmarks"),
 
-  evaluateSkill: (id: string, options?: { benchmarkId?: string; seed?: number }) =>
+  evaluateSkill: (
+    id: string,
+    options?: {
+      benchmarkId?: string;
+      seed?: number;
+      adapterMode?: "deterministic" | "llm";
+    },
+  ) =>
     requestJson<{
       report: EvaluationReport;
       sandboxStatus: SandboxStatus;
@@ -144,6 +161,28 @@ export const api = {
     requestJson<{ evaluations: EvaluationReport[] }>(
       `/api/evaluations${skillId ? `?skillId=${encodeURIComponent(skillId)}` : ""}`,
     ),
+
+  getEvaluationTrends: (skillId?: string) =>
+    requestJson<{ trends: EvaluationTrendPoint[] }>(
+      `/api/evaluations/trends${skillId ? `?skillId=${encodeURIComponent(skillId)}` : ""}`,
+    ),
+
+  testContract: (id: string, input: unknown) =>
+    requestJson<{ result: ContractTestResult }>(
+      `/api/skills/${encodeURIComponent(id)}/contract-test`,
+      {
+        method: "POST",
+        body: JSON.stringify({ input }),
+      },
+    ),
+
+  getSkillLockfile: (id: string) =>
+    requestJson<{ lockfile: SkillLockfile }>(`/api/skills/${encodeURIComponent(id)}/lock`),
+
+  generateEphemeralKeyPair: () =>
+    requestJson<{ keyPair: SigningKeyPair }>("/api/keys/ephemeral", {
+      method: "POST",
+    }),
 
   listAdversarialProbes: () =>
     requestJson<{
@@ -206,15 +245,17 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  packSkill: (id: string) =>
+  packSkill: (id: string, signingKey?: { privateKeyPem: string; publicKeyPem?: string }) =>
     requestJson<{
       packageFilename: string;
       manifest: SkillPackage;
       checksums: Record<string, string>;
+      signature?: PackageSignature;
       files: string[];
       archiveBase64: string;
     }>(`/api/skills/${encodeURIComponent(id)}/pack`, {
       method: "POST",
+      body: JSON.stringify(signingKey ?? {}),
     }),
 
   exportSkill: (id: string, target: ExportTarget) =>
@@ -222,7 +263,11 @@ export const api = {
       `/api/skills/${encodeURIComponent(id)}/export?target=${encodeURIComponent(target)}`,
     ),
 
-  verifyPackage: (payload: { archiveBase64?: string; skillpackJson?: string }) =>
+  verifyPackage: (payload: {
+    archiveBase64?: string;
+    skillpackJson?: string;
+    expectedPublicKeyPem?: string;
+  }) =>
     requestJson<{ verifyResult: VerifyPackageResult }>("/api/packages/verify", {
       method: "POST",
       body: JSON.stringify(payload),

@@ -224,4 +224,138 @@ describe("@skillforge/server full API & acceptance flow", () => {
 
     store.close();
   });
+
+  it("supports V2 Ed25519 keygen/signing/verify, transitive lockfiles, contract playground, trends, and LLM gating", async () => {
+    const { app, store } = createTestServer();
+
+    const healthRes = await app.request("/api/health");
+    expect(healthRes.status).toBe(200);
+    const health = (await healthRes.json()) as {
+      ok: boolean;
+      version: string;
+      storeDriver: string;
+    };
+    expect(health.version).toBe("0.2.0");
+    expect(health.storeDriver).toBe("sqlite");
+
+    // 1. Ephemeral Ed25519 keys + signed pack + expectedPublicKey verification
+    const keyResA = await app.request("/api/keys/ephemeral", { method: "POST" });
+    expect(keyResA.status).toBe(200);
+    const { keyPair: keyA } = (await keyResA.json()) as {
+      keyPair: { fingerprint: string; privateKeyPem: string; publicKeyPem: string };
+    };
+    expect(keyA.fingerprint).toMatch(/^[a-f0-9]{64}$/);
+
+    const keyResB = await app.request("/api/keys/ephemeral", { method: "POST" });
+    const { keyPair: keyB } = (await keyResB.json()) as {
+      keyPair: { publicKeyPem: string };
+    };
+
+    const packRes = await app.request("/api/skills/pr-review-gatekeeper/pack", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        privateKeyPem: keyA.privateKeyPem,
+        publicKeyPem: keyA.publicKeyPem,
+      }),
+    });
+    expect(packRes.status).toBe(200);
+    const packed = (await packRes.json()) as {
+      archiveBase64: string;
+      signature?: { fingerprint: string };
+    };
+    expect(packed.signature?.fingerprint).toBe(keyA.fingerprint);
+
+    const verifyOk = await app.request("/api/packages/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        archiveBase64: packed.archiveBase64,
+        expectedPublicKeyPem: keyA.publicKeyPem,
+      }),
+    });
+    expect(verifyOk.status).toBe(200);
+    const verifyOkJson = (await verifyOk.json()) as {
+      verifyResult: {
+        integrityVerified: boolean;
+        signaturePresent: boolean;
+        signatureVerified: boolean;
+        signerFingerprint: string;
+      };
+    };
+    expect(verifyOkJson.verifyResult.integrityVerified).toBe(true);
+    expect(verifyOkJson.verifyResult.signatureVerified).toBe(true);
+    expect(verifyOkJson.verifyResult.signerFingerprint).toBe(keyA.fingerprint);
+
+    const verifyWrongKey = await app.request("/api/packages/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        archiveBase64: packed.archiveBase64,
+        expectedPublicKeyPem: keyB.publicKeyPem,
+      }),
+    });
+    expect(verifyWrongKey.status).toBe(200);
+    const verifyWrongJson = (await verifyWrongKey.json()) as {
+      verifyResult: { integrityVerified: boolean; signatureVerified: boolean };
+    };
+    expect(verifyWrongJson.verifyResult.integrityVerified).toBe(false);
+    expect(verifyWrongJson.verifyResult.signatureVerified).toBe(false);
+
+    // 2. Transitive lockfile endpoint
+    const lockRes = await app.request("/api/skills/pr-review-gatekeeper/lock");
+    expect(lockRes.status).toBe(200);
+    const lockJson = (await lockRes.json()) as {
+      lockfile: { lockfileVersion: string; rootSkillId: string; healthy: boolean };
+    };
+    expect(lockJson.lockfile.lockfileVersion).toBe("1.0.0");
+    expect(lockJson.lockfile.rootSkillId).toBe("pr-review-gatekeeper");
+    expect(lockJson.lockfile.healthy).toBe(true);
+
+    // 3. Contract playground endpoint
+    const skillRes = await app.request("/api/skills/pr-review-gatekeeper");
+    const skillData = (await skillRes.json()) as {
+      record: { skill: { examples: Array<{ input: Record<string, unknown> }> } };
+    };
+    const validInput = skillData.record.skill.examples[0]!.input;
+
+    const contractOk = await app.request("/api/skills/pr-review-gatekeeper/contract-test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ input: validInput }),
+    });
+    expect(contractOk.status).toBe(200);
+    const contractOkJson = (await contractOk.json()) as { result: { valid: boolean } };
+    expect(contractOkJson.result.valid).toBe(true);
+
+    const contractBad = await app.request("/api/skills/pr-review-gatekeeper/contract-test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ input: "invalid-string-payload" }),
+    });
+    expect(contractBad.status).toBe(200);
+    const contractBadJson = (await contractBad.json()) as {
+      result: { valid: boolean; errors: unknown[] };
+    };
+    expect(contractBadJson.result.valid).toBe(false);
+    expect(contractBadJson.result.errors.length).toBeGreaterThan(0);
+
+    // 4. Evaluation trends & strict LLM env-gating (400 when unconfigured)
+    const trendsRes = await app.request("/api/evaluations/trends?skillId=pr-review-gatekeeper");
+    expect(trendsRes.status).toBe(200);
+    const trendsJson = (await trendsRes.json()) as { trends: Array<{ skillId: string }> };
+    expect(trendsJson.trends.length).toBeGreaterThanOrEqual(1);
+    expect(trendsJson.trends[0]?.skillId).toBe("pr-review-gatekeeper");
+
+    const llmEvalRes = await app.request("/api/skills/pr-review-gatekeeper/evaluate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ adapterMode: "llm" }),
+    });
+    expect(llmEvalRes.status).toBe(400);
+    const llmEvalErr = (await llmEvalRes.json()) as { error: string };
+    expect(llmEvalErr.error).toMatch(/SKILLFORGE_LLM_PROVIDER/i);
+
+    store.close();
+  });
 });

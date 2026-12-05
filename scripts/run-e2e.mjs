@@ -124,24 +124,38 @@ async function main() {
     // Open proposed skill in Studio
     await page.getByRole("button", { name: "Review & Edit" }).first().click();
 
-    // 3. Authoring Studio: bump minor version, validate, save, pack & verify roundtrip
+    // 3. Authoring Studio: bump minor version, test contract playground, validate, save, sign & pack, lockfile, verify roundtrip
     await page.getByRole("button", { name: "+minor" }).click();
+    await page.getByRole("button", { name: /2\. Contracts, Tools & Permissions/i }).click();
+    await page.getByRole("button", { name: "Generate Sample Input" }).click();
+    await page.getByRole("button", { name: "Test Input Payload" }).click();
+    await page
+      .getByText(/VALID — Payload satisfies contracts\.inputSchema\./i)
+      .waitFor({ state: "visible" });
+
     await page.getByRole("button", { name: /Validate Schema & Security/i }).click();
     await page.getByText(/VALID — 0 errors/i).waitFor({ state: "visible" });
     await page.getByRole("button", { name: /Save Version/i }).click();
     await page.getByText(/Saved .* cleanly/i).waitFor({ state: "visible" });
 
     await page.getByRole("button", { name: /Pack & Export/i }).click();
+    await page.getByRole("button", { name: /Generate Dev Ed25519 Key/i }).click();
+    await page.getByText(/Ed25519 Dev Key:/i).waitFor({ state: "visible" });
     await page.getByRole("button", { name: /Build \.skillpack\.zip/i }).click();
     await page.getByRole("button", { name: /Re-Import & Verify/i }).click();
-    await page.getByText(/Round-Trip Verification: PASSED/i).waitFor({ state: "visible" });
+    await page
+      .getByText(/Round-Trip Verification: PASSED .*Ed25519 Signature/i)
+      .waitFor({ state: "visible" });
+    await page.getByRole("button", { name: "Resolve Lockfile" }).click();
+    await page.getByText(/"lockfileVersion": "1\.0\.0"/i).waitFor({ state: "visible" });
     await page.getByLabel("Close export modal").click();
 
-    // 4. Evaluation Lab
+    // 4. Evaluation Lab + Trends
     await page.getByRole("button", { name: /Evaluation Lab/i }).click();
     await page.getByRole("button", { name: /Run Benchmark Evaluation/i }).click();
     await page.getByText(/worker PID \d+/i).waitFor({ state: "visible" });
     await page.getByText(/Transparent Score Breakdown/i).waitFor({ state: "visible" });
+    await page.getByText(/Evaluation History Trend/i).waitFor({ state: "visible" });
     await page.getByText(/Model\/Runtime Compatibility Matrix/i).waitFor({
       state: "visible",
     });
@@ -150,9 +164,12 @@ async function main() {
       fullPage: false,
     });
 
-    // 5. Dependency Graph + Cycle Preview
+    // 5. Dependency Graph + Transitive Lockfile + Cycle Preview
     await page.getByRole("button", { name: /Dependency Graph/i }).click();
     await page.getByText(/Healthy DAG/i).waitFor({ state: "visible" });
+    await page.getByLabel("Inspect node PR Review Gatekeeper").click();
+    await page.getByRole("button", { name: "Resolve Transitive Lockfile" }).click();
+    await page.getByText(/\d+ locked skill\(s\)/i).waitFor({ state: "visible" });
     await page.getByRole("button", { name: /Preview Cycle & Conflict Fixture/i }).click();
     await page.getByText("Dependency Cycle Detected").waitFor({ state: "visible" });
     await page.screenshot({

@@ -1,14 +1,29 @@
 import { useEffect, useState } from "react";
-import type { ExportTarget, SkillPackage } from "@skillforge/core";
-import { CheckCircle2, Copy, Download, PackageCheck, ShieldCheck, X } from "lucide-react";
+import type {
+  ExportTarget,
+  PackageSignature,
+  SigningKeyPair,
+  SkillLockfile,
+  SkillPackage,
+} from "@skillforge/core";
+import {
+  CheckCircle2,
+  Copy,
+  Download,
+  KeyRound,
+  Lock,
+  PackageCheck,
+  ShieldCheck,
+  X,
+} from "lucide-react";
 import { api, type VerifyPackageResult } from "../lib/api.js";
 
-const TARGETS: Array<{ id: ExportTarget; label: string; desc: string }> = [
-  { id: "skillforge", label: "SkillForge JSON", desc: "Canonical .skillpack.json manifest" },
-  { id: "skill-md", label: "SKILL.md", desc: "Portable Markdown + YAML frontmatter" },
-  { id: "agents-md", label: "AGENTS.md", desc: "Repository agent guidelines snippet" },
-  { id: "cursor", label: "Cursor (.mdc)", desc: "Scoped .cursor/rules rule file" },
-  { id: "mcp", label: "MCP Bundle", desc: "Model Context Protocol prompt descriptor" },
+const TARGETS: Array<{ id: ExportTarget; label: string }> = [
+  { id: "skillforge", label: "SkillForge JSON" },
+  { id: "skill-md", label: "SKILL.md" },
+  { id: "agents-md", label: "AGENTS.md" },
+  { id: "cursor", label: "Cursor (.mdc)" },
+  { id: "mcp", label: "MCP Bundle" },
 ];
 
 export function ExportModal({ skill, onClose }: { skill: SkillPackage; onClose: () => void }) {
@@ -20,10 +35,14 @@ export function ExportModal({ skill, onClose }: { skill: SkillPackage; onClose: 
   const [packed, setPacked] = useState<{
     packageFilename: string;
     checksums: Record<string, string>;
+    signature?: PackageSignature;
     files: string[];
     archiveBase64: string;
   } | null>(null);
+  const [devKeyPair, setDevKeyPair] = useState<SigningKeyPair | null>(null);
+  const [signEnabled, setSignEnabled] = useState(false);
   const [verifyResult, setVerifyResult] = useState<VerifyPackageResult | null>(null);
+  const [lockfile, setLockfile] = useState<SkillLockfile | null>(null);
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -52,12 +71,33 @@ export function ExportModal({ skill, onClose }: { skill: SkillPackage; onClose: 
     };
   }, [skill.id, target]);
 
+  async function handleGenerateKey() {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.generateEphemeralKeyPair();
+      setDevKeyPair(res.keyPair);
+      setSignEnabled(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Key generation failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handlePack() {
     setBusy(true);
     setError(null);
     setVerifyResult(null);
     try {
-      const res = await api.packSkill(skill.id);
+      const signingKey =
+        signEnabled && devKeyPair
+          ? {
+              privateKeyPem: devKeyPair.privateKeyPem,
+              publicKeyPem: devKeyPair.publicKeyPem,
+            }
+          : undefined;
+      const res = await api.packSkill(skill.id, signingKey);
       setPacked(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to pack skill archive");
@@ -71,10 +111,26 @@ export function ExportModal({ skill, onClose }: { skill: SkillPackage; onClose: 
     setBusy(true);
     setError(null);
     try {
-      const res = await api.verifyPackage({ archiveBase64: packed.archiveBase64 });
+      const res = await api.verifyPackage({
+        archiveBase64: packed.archiveBase64,
+        expectedPublicKeyPem: devKeyPair && packed.signature ? devKeyPair.publicKeyPem : undefined,
+      });
       setVerifyResult(res.verifyResult);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Round-trip verification failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleResolveLockfile() {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.getSkillLockfile(skill.id);
+      setLockfile(res.lockfile);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Lockfile resolution failed");
     } finally {
       setBusy(false);
     }
@@ -96,13 +152,12 @@ export function ExportModal({ skill, onClose }: { skill: SkillPackage; onClose: 
     URL.revokeObjectURL(url);
   }
 
-  function downloadTextExport() {
-    if (!exportPreview) return;
-    const blob = new Blob([exportPreview.content], { type: "text/plain;charset=utf-8" });
+  function downloadText(filename: string, content: string) {
+    const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = exportPreview.filename;
+    a.download = filename;
     a.click();
     URL.revokeObjectURL(url);
   }
@@ -121,16 +176,16 @@ export function ExportModal({ skill, onClose }: { skill: SkillPackage; onClose: 
       aria-modal="true"
       aria-label={`Pack and export ${skill.name}`}
     >
-      <div className="sf-panel w-full max-w-4xl rounded-xl shadow-2xl max-h-[90vh] flex flex-col overflow-hidden">
+      <div className="sf-panel w-full max-w-4xl rounded-xl shadow-2xl max-h-[92vh] flex flex-col overflow-hidden">
         <div className="flex items-center justify-between px-5 py-4 border-b sf-border">
           <div>
             <h2 className="text-base font-semibold">
-              Pack & Export — {skill.name}{" "}
+              Pack, Sign & Export — {skill.name}{" "}
               <span className="font-mono text-xs text-amber-400">v{skill.version}</span>
             </h2>
             <p className="text-xs sf-muted mt-0.5">
-              Build a checksummed .skillpack.zip release or export to model-independent runtime
-              formats.
+              Build a checksummed & Ed25519-signed .skillpack.zip release, resolve lockfiles, or
+              export runtime formats.
             </p>
           </div>
           <button
@@ -150,19 +205,29 @@ export function ExportModal({ skill, onClose }: { skill: SkillPackage; onClose: 
             </div>
           )}
 
-          {/* Signed/Checksummed Archive Builder */}
+          {/* Archive Builder + Ed25519 Signing */}
           <div className="sf-panel-2 rounded-lg p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-semibold flex items-center gap-2">
                   <PackageCheck className="w-4 h-4 text-amber-400" />
-                  Portable Checksummed Archive (.skillpack.zip)
+                  Portable Signed Archive (.skillpack.zip)
                 </h3>
                 <p className="text-xs sf-muted mt-0.5">
-                  Includes canonical manifest, SKILL.md, JSON Schemas, tests, and SHA-256 checksums.
+                  Embeds manifest, SKILL.md, JSON Schemas, tests, SHA-256 checksums, and optional
+                  Ed25519 attestation.
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleGenerateKey}
+                  disabled={busy}
+                  className="px-3 py-1.5 rounded-lg text-xs font-medium sf-panel hover:border-cyan-500/50 flex items-center gap-1.5"
+                >
+                  <KeyRound className="w-3.5 h-3.5 text-cyan-400" />
+                  {devKeyPair ? "Regenerate Dev Key" : "Generate Dev Ed25519 Key"}
+                </button>
                 <button
                   type="button"
                   onClick={handlePack}
@@ -195,10 +260,38 @@ export function ExportModal({ skill, onClose }: { skill: SkillPackage; onClose: 
               </div>
             </div>
 
+            {devKeyPair && (
+              <div className="sf-inset rounded-lg p-3 text-xs flex flex-wrap items-center justify-between gap-2">
+                <div className="font-mono">
+                  <span className="text-cyan-400">Ed25519 Dev Key:</span>{" "}
+                  <span className="sf-muted">{devKeyPair.fingerprint.slice(0, 24)}…</span>
+                  <span className="ml-2 text-[10px] sf-muted">
+                    (ephemeral demo key — not persisted)
+                  </span>
+                </div>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={signEnabled}
+                    onChange={(e) => setSignEnabled(e.target.checked)}
+                  />
+                  <span>Sign archive on pack</span>
+                </label>
+              </div>
+            )}
+
             {packed && (
               <div className="sf-inset rounded-lg p-3 text-xs font-mono space-y-1.5">
-                <div className="text-amber-400 font-semibold">
-                  {packed.packageFilename} ({packed.files.length} files)
+                <div className="text-amber-400 font-semibold flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    {packed.packageFilename} ({packed.files.length} files)
+                  </span>
+                  {packed.signature && (
+                    <span className="text-cyan-300">
+                      Signed ({packed.signature.algorithm}:{" "}
+                      {packed.signature.fingerprint.slice(0, 14)}…)
+                    </span>
+                  )}
                 </div>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5">
                   {Object.entries(packed.checksums).map(([file, sha]) => (
@@ -223,13 +316,61 @@ export function ExportModal({ skill, onClose }: { skill: SkillPackage; onClose: 
                   <CheckCircle2 className="w-4 h-4" />
                   Round-Trip Verification:{" "}
                   {verifyResult.integrityVerified
-                    ? `PASSED — ${verifyResult.skill.id}@${verifyResult.skill.version} SHA-256 & Schema Verified`
+                    ? `PASSED — ${verifyResult.skill.id}@${verifyResult.skill.version} SHA-256${verifyResult.signatureVerified ? " + Ed25519 Signature" : ""} & Schema Verified`
                     : "FAILED"}
                 </div>
                 <div className="mt-1 font-mono text-[11px] opacity-85">
                   Files verified: {verifyResult.filesFound.join(", ")}
+                  {verifyResult.signerFingerprint
+                    ? ` • Signer: ${verifyResult.signerFingerprint.slice(0, 16)}…`
+                    : ""}
                 </div>
               </div>
+            )}
+          </div>
+
+          {/* Lockfile Generator */}
+          <div className="sf-panel-2 rounded-lg p-4 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-semibold flex items-center gap-1.5">
+                  <Lock className="w-3.5 h-3.5 text-cyan-400" />
+                  Transitive Dependency Lockfile (skillforge.lock.json)
+                </h3>
+                <p className="text-[11px] sf-muted">
+                  Resolves full dependency closure, manifest SHA-256 digests, and effective risk.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleResolveLockfile}
+                  disabled={busy}
+                  className="px-3 py-1.5 rounded-lg text-xs font-medium sf-panel hover:border-cyan-500/50"
+                >
+                  Resolve Lockfile
+                </button>
+                {lockfile && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      downloadText(
+                        `${skill.id}.skillforge.lock.json`,
+                        JSON.stringify(lockfile, null, 2),
+                      )
+                    }
+                    className="px-3 py-1.5 rounded-lg text-xs font-medium sf-panel hover:border-amber-500/50 flex items-center gap-1"
+                  >
+                    <Download className="w-3 h-3" />
+                    Download Lockfile
+                  </button>
+                )}
+              </div>
+            </div>
+            {lockfile && (
+              <pre className="sf-inset rounded-lg p-2.5 text-[11px] font-mono max-h-36 overflow-auto">
+                {JSON.stringify(lockfile, null, 2)}
+              </pre>
             )}
           </div>
 
@@ -267,7 +408,7 @@ export function ExportModal({ skill, onClose }: { skill: SkillPackage; onClose: 
                     </button>
                     <button
                       type="button"
-                      onClick={downloadTextExport}
+                      onClick={() => downloadText(exportPreview.filename, exportPreview.content)}
                       className="px-2 py-1 rounded sf-panel hover:border-amber-500/50 flex items-center gap-1"
                     >
                       <Download className="w-3 h-3" />
@@ -275,7 +416,7 @@ export function ExportModal({ skill, onClose }: { skill: SkillPackage; onClose: 
                     </button>
                   </div>
                 </div>
-                <pre className="p-3 text-xs font-mono overflow-auto max-h-64 leading-relaxed">
+                <pre className="p-3 text-xs font-mono overflow-auto max-h-56 leading-relaxed">
                   {exportPreview.content}
                 </pre>
               </div>

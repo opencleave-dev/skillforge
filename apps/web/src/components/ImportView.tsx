@@ -319,8 +319,14 @@ export function ImportView({
                 </span>
               </h3>
               <p className="text-xs sf-muted">
-                SHA-256 Integrity: {verifyResult.integrityVerified ? "PASSED" : "FAILED"} •{" "}
-                {verifyResult.filesFound.length} packaged files
+                SHA-256 Integrity: {verifyResult.integrityVerified ? "PASSED" : "FAILED"} • Ed25519
+                Signature:{" "}
+                {verifyResult.signaturePresent
+                  ? verifyResult.signatureVerified
+                    ? `VERIFIED (${verifyResult.signerFingerprint?.slice(0, 12)}…)`
+                    : "INVALID"
+                  : "Unsigned"}{" "}
+                • {verifyResult.filesFound.length} packaged files
               </p>
             </div>
             <div className="flex gap-2">

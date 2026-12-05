@@ -3,6 +3,9 @@ import {
   PACKAGE_SCHEMA_VERSION,
   RUNTIME_TARGETS,
   SKILL_CATEGORIES,
+  generateSampleContractInput,
+  testSkillInputContract,
+  type ContractTestResult,
   type SkillCatalogRecord,
   type SkillDiffReport,
   type SkillPackage,
@@ -155,6 +158,14 @@ export function StudioView({
   const [showExport, setShowExport] = useState(false);
   const [mdPreview, setMdPreview] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [contractSampleText, setContractSampleText] = useState(() =>
+    JSON.stringify(
+      draft.examples[0]?.input ?? generateSampleContractInput(draft.contracts.inputSchema),
+      null,
+      2,
+    ),
+  );
+  const [contractResult, setContractResult] = useState<ContractTestResult | null>(null);
 
   useEffect(() => {
     if (activeDraft) {
@@ -735,6 +746,74 @@ export function StudioView({
                 onChange={(e) => setOutputSchemaText(e.target.value)}
                 className="w-full sf-inset rounded-lg p-2.5 text-xs font-mono"
               />
+            </div>
+
+            {/* Live Contract Playground */}
+            <div className="pt-2 border-t sf-border space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold">Live Input Contract Playground</span>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const merged = applySchemaEditors();
+                      if (!merged) return;
+                      const sample = generateSampleContractInput(merged.contracts.inputSchema);
+                      setContractSampleText(JSON.stringify(sample, null, 2));
+                      setContractResult(testSkillInputContract(merged, sample));
+                    }}
+                    className="px-2.5 py-1 rounded text-[11px] sf-panel-2 hover:border-cyan-500/50"
+                  >
+                    Generate Sample Input
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const merged = applySchemaEditors();
+                      if (!merged) return;
+                      try {
+                        const parsedInput = JSON.parse(contractSampleText) as unknown;
+                        setContractResult(testSkillInputContract(merged, parsedInput));
+                      } catch (err) {
+                        setContractResult({
+                          valid: false,
+                          errors: [
+                            {
+                              path: "$",
+                              message:
+                                err instanceof Error ? err.message : "Invalid JSON test payload.",
+                            },
+                          ],
+                          normalizedInput: {},
+                        });
+                      }
+                    }}
+                    className="px-2.5 py-1 rounded text-[11px] font-semibold bg-amber-500 text-slate-950 hover:bg-amber-400"
+                  >
+                    Test Input Payload
+                  </button>
+                </div>
+              </div>
+              <textarea
+                rows={4}
+                value={contractSampleText}
+                onChange={(e) => setContractSampleText(e.target.value)}
+                aria-label="Contract playground input JSON"
+                className="w-full sf-inset rounded-lg p-2 text-xs font-mono"
+              />
+              {contractResult && (
+                <div
+                  className={`rounded-lg px-2.5 py-1.5 text-xs border ${
+                    contractResult.valid
+                      ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                      : "border-rose-500/40 bg-rose-500/10 text-rose-300"
+                  }`}
+                >
+                  {contractResult.valid
+                    ? "VALID — Payload satisfies contracts.inputSchema."
+                    : `INVALID — ${contractResult.errors.map((e) => `${e.path}: ${e.message}`).join("; ")}`}
+                </div>
+              )}
             </div>
           </div>
 

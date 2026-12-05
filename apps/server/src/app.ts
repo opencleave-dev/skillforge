@@ -14,12 +14,15 @@ import {
   describeModelAdapters,
   diffSkillPackages,
   exportSkillForTarget,
+  generateSigningKeyPair,
   isSafeRelativePath,
   packSkillPackage,
   parseAgentsOrClaudeMarkdown,
   parseCursorRules,
   parseSkillForgeManifest,
   parseSkillMarkdown,
+  resolveSkillLockfile,
+  testSkillInputContract,
   validateSkillPackage,
   verifyAndUnpackSkillArchive,
   type ExportTarget,
@@ -28,12 +31,17 @@ import {
   type VirtualRepoFile,
 } from "@skillforge/core";
 import { readSafeLocalDirectory } from "@skillforge/core/node";
-import type { SkillListFilter, SkillStore } from "@skillforge/db";
+import {
+  wrapSyncStoreAsAsync,
+  type AsyncSkillStore,
+  type SkillListFilter,
+  type SkillStore,
+} from "@skillforge/db";
 import { EvaluationWorkerClient } from "@skillforge/worker";
 import { fetchPublicGitHubRepoFiles } from "./github.js";
 
 export interface CreateAppOptions {
-  store: SkillStore;
+  store: SkillStore | AsyncSkillStore;
   workerClient?: EvaluationWorkerClient;
   allowedImportRoot?: string;
   sampleRepoDir?: string;
@@ -58,6 +66,7 @@ const ValidatePayloadSchema = z.object({
 const EvaluateRequestSchema = z.object({
   benchmarkId: z.string().max(80).optional(),
   seed: z.number().int().min(1).max(1000000).optional(),
+  adapterMode: z.enum(["deterministic", "llm"]).optional(),
 });
 
 const GitHubImportSchema = z.object({
@@ -86,6 +95,11 @@ const ArchiveImportSchema = z.object({
     .optional(),
 });
 
+const PackRequestSchema = z.object({
+  privateKeyPem: z.string().max(4096).optional(),
+  publicKeyPem: z.string().max(4096).optional(),
+});
+
 const VerifyPackageSchema = z.object({
   archiveBase64: z
     .string()
@@ -97,6 +111,11 @@ const VerifyPackageSchema = z.object({
     .min(1)
     .max(1024 * 1024)
     .optional(),
+  expectedPublicKeyPem: z.string().max(4096).optional(),
+});
+
+const ContractTestSchema = z.object({
+  input: z.unknown(),
 });
 
 const MIME_BY_EXT: Record<string, string> = {
@@ -124,9 +143,13 @@ function resolveContainmentPath(rootDir: string, candidatePath: string): string 
   return realTarget;
 }
 
+function asAsyncStore(store: SkillStore | AsyncSkillStore): AsyncSkillStore {
+  return "init" in store ? store : wrapSyncStoreAsAsync(store);
+}
+
 export function createApp(options: CreateAppOptions): Hono {
   const app = new Hono();
-  const store = options.store;
+  const store = asAsyncStore(options.store);
   const worker = options.workerClient ?? new EvaluationWorkerClient();
   const allowedRoot = path.resolve(options.allowedImportRoot ?? process.cwd());
   const sampleRepoDir =
@@ -155,7 +178,8 @@ export function createApp(options: CreateAppOptions): Hono {
     return c.json({
       ok: true,
       service: "skillforge",
-      version: "0.1.0",
+      version: "0.2.0",
+      storeDriver: store.driver,
       sandbox,
       modelAdapters: describeModelAdapters(process.env),
     });
@@ -209,9 +233,9 @@ export function createApp(options: CreateAppOptions): Hono {
     return c.json({ probes: rawProbes.filter((p) => p.content.length > 0) });
   });
 
-  app.get("/api/benchmarks", (c) => {
+  app.get("/api/benchmarks", async (c) => {
     return c.json({
-      suites: store.listBenchmarkSuites(),
+      suites: await store.listBenchmarkSuites(),
       builtinSuites: BENCHMARK_SUITES,
       evalConfigVersion: EVAL_CONFIG_VERSION,
       adapters: describeModelAdapters(process.env),
@@ -219,7 +243,7 @@ export function createApp(options: CreateAppOptions): Hono {
   });
 
   // Marketplace & Skill CRUD
-  app.get("/api/skills", (c) => {
+  app.get("/api/skills", async (c) => {
     const filter: SkillListFilter = {
       search: c.req.query("search") ?? undefined,
       category: (c.req.query("category") as SkillCategory | "all" | undefined) ?? "all",
@@ -227,20 +251,20 @@ export function createApp(options: CreateAppOptions): Hono {
       runtime: c.req.query("runtime") ?? "all",
       sort: (c.req.query("sort") as SkillListFilter["sort"]) ?? "composite",
     };
-    const skills = store.listSkills(filter);
+    const skills = await store.listSkills(filter);
     return c.json({ skills, total: skills.length });
   });
 
-  app.get("/api/skills/:id", (c) => {
+  app.get("/api/skills/:id", async (c) => {
     const id = c.req.param("id");
-    const record = store.getSkill(id);
+    const record = await store.getSkill(id);
     if (!record) {
       return c.json({ error: `Skill '${id}' not found.` }, 404);
     }
     return c.json({
       record,
-      versions: store.listVersions(id),
-      evaluations: store.listEvaluations(id),
+      versions: await store.listVersions(id),
+      evaluations: await store.listEvaluations(id),
     });
   });
 
@@ -252,7 +276,7 @@ export function createApp(options: CreateAppOptions): Hono {
     }
 
     const versionMap = Object.fromEntries(
-      store.listSkills().map((r) => [r.skill.id, r.skill.version]),
+      (await store.listSkills()).map((r) => [r.skill.id, r.skill.version]),
     );
     const validation = validateSkillPackage(parsed.data.manifest, {
       existingSkillVersions: versionMap,
@@ -260,17 +284,11 @@ export function createApp(options: CreateAppOptions): Hono {
     });
 
     if (!validation.valid) {
-      return c.json(
-        {
-          error: "Skill manifest failed validation checks.",
-          validation,
-        },
-        400,
-      );
+      return c.json({ error: "Skill manifest failed validation checks.", validation }, 400);
     }
 
     const pkg = parsed.data.manifest as unknown as SkillPackage;
-    const record = store.upsertSkill(pkg, {
+    const record = await store.upsertSkill(pkg, {
       changelog: parsed.data.changelog ?? `Saved version ${pkg.version}`,
     });
 
@@ -290,9 +308,9 @@ export function createApp(options: CreateAppOptions): Hono {
       return c.json({ error: `Manifest id '${pkg.id}' does not match route id '${id}'.` }, 400);
     }
 
-    const previous = store.getSkill(id);
+    const previous = await store.getSkill(id);
     const versionMap = Object.fromEntries(
-      store.listSkills().map((r) => [r.skill.id, r.skill.version]),
+      (await store.listSkills()).map((r) => [r.skill.id, r.skill.version]),
     );
     const validation = validateSkillPackage(pkg, {
       existingSkillVersions: versionMap,
@@ -303,7 +321,7 @@ export function createApp(options: CreateAppOptions): Hono {
       return c.json({ error: "Skill manifest failed validation checks.", validation }, 400);
     }
 
-    const record = store.upsertSkill(pkg, {
+    const record = await store.upsertSkill(pkg, {
       changelog: parsed.data.changelog ?? `Updated to ${pkg.version}`,
     });
     const diff = previous ? diffSkillPackages(previous.skill, pkg) : null;
@@ -311,34 +329,59 @@ export function createApp(options: CreateAppOptions): Hono {
     return c.json({ record, validation, diff });
   });
 
-  app.delete("/api/skills/:id", (c) => {
+  app.delete("/api/skills/:id", async (c) => {
     const id = c.req.param("id");
-    const deleted = store.deleteSkill(id);
+    const deleted = await store.deleteSkill(id);
     if (!deleted) {
       return c.json({ error: `Skill '${id}' not found.` }, 404);
     }
     return c.json({ deleted: true, id });
   });
 
-  app.get("/api/skills/:id/versions", (c) => {
+  app.get("/api/skills/:id/versions", async (c) => {
     const id = c.req.param("id");
-    const versions = store.listVersions(id);
-    return c.json({ versions });
+    return c.json({ versions: await store.listVersions(id) });
   });
 
-  app.get("/api/skills/:id/diff", (c) => {
+  app.get("/api/skills/:id/diff", async (c) => {
     const id = c.req.param("id");
     const fromVersion = c.req.query("from");
     const toVersion = c.req.query("to");
     if (!fromVersion || !toVersion) {
       return c.json({ error: "Both 'from' and 'to' query parameters are required." }, 400);
     }
-    const fromRec = store.getVersion(id, fromVersion);
-    const toRec = store.getVersion(id, toVersion);
+    const fromRec = await store.getVersion(id, fromVersion);
+    const toRec = await store.getVersion(id, toVersion);
     if (!fromRec || !toRec) {
       return c.json({ error: "Requested skill version(s) not found." }, 404);
     }
     return c.json({ diff: diffSkillPackages(fromRec.manifest, toRec.manifest) });
+  });
+
+  // Live Contract Playground validation
+  app.post("/api/skills/:id/contract-test", async (c) => {
+    const id = c.req.param("id");
+    const record = await store.getSkill(id);
+    if (!record) {
+      return c.json({ error: `Skill '${id}' not found.` }, 404);
+    }
+    const body = await c.req.json().catch(() => null);
+    const parsed = ContractTestSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: "Expected JSON body { input: ... }." }, 400);
+    }
+    return c.json({ result: testSkillInputContract(record.skill, parsed.data.input) });
+  });
+
+  // Transitive dependency lockfile endpoint
+  app.get("/api/skills/:id/lock", async (c) => {
+    const id = c.req.param("id");
+    const allSkills = (await store.listSkills()).map((r) => r.skill);
+    if (!allSkills.some((s) => s.id === id)) {
+      return c.json({ error: `Skill '${id}' not found.` }, 404);
+    }
+    const lockfile = await resolveSkillLockfile(id, allSkills);
+    return c.json({ lockfile });
   });
 
   // Validation Lab endpoint
@@ -398,7 +441,7 @@ export function createApp(options: CreateAppOptions): Hono {
     }
 
     const versionMap = Object.fromEntries(
-      store.listSkills().map((r) => [r.skill.id, r.skill.version]),
+      (await store.listSkills()).map((r) => [r.skill.id, r.skill.version]),
     );
     const validation = validateSkillPackage(manifestToValidate, {
       existingSkillVersions: versionMap,
@@ -411,7 +454,7 @@ export function createApp(options: CreateAppOptions): Hono {
   // Worker-isolated evaluation
   app.post("/api/skills/:id/evaluate", async (c) => {
     const id = c.req.param("id");
-    const record = store.getSkill(id);
+    const record = await store.getSkill(id);
     if (!record) {
       return c.json({ error: `Skill '${id}' not found.` }, 404);
     }
@@ -423,28 +466,41 @@ export function createApp(options: CreateAppOptions): Hono {
     }
 
     const versionMap = Object.fromEntries(
-      store.listSkills().map((r) => [r.skill.id, r.skill.version]),
+      (await store.listSkills()).map((r) => [r.skill.id, r.skill.version]),
     );
 
-    const { report, sandboxStatus, workerPid } = await worker.runEvaluation({
-      skill: record.skill,
-      benchmarkId: parsed.data.benchmarkId,
-      seed: parsed.data.seed,
-      existingSkillVersions: versionMap,
-    });
+    try {
+      const { report, sandboxStatus, workerPid } = await worker.runEvaluation({
+        skill: record.skill,
+        benchmarkId: parsed.data.benchmarkId,
+        seed: parsed.data.seed,
+        existingSkillVersions: versionMap,
+        adapterMode: parsed.data.adapterMode,
+      });
 
-    store.saveEvaluationRun(report);
-    return c.json({ report, sandboxStatus, workerPid });
+      await store.saveEvaluationRun(report);
+      return c.json({ report, sandboxStatus, workerPid });
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "Evaluation execution failed." },
+        400,
+      );
+    }
   });
 
-  app.get("/api/evaluations", (c) => {
+  app.get("/api/evaluations", async (c) => {
     const skillId = c.req.query("skillId") ?? undefined;
-    return c.json({ evaluations: store.listEvaluations(skillId) });
+    return c.json({ evaluations: await store.listEvaluations(skillId) });
+  });
+
+  app.get("/api/evaluations/trends", async (c) => {
+    const skillId = c.req.query("skillId") ?? undefined;
+    return c.json({ trends: await store.getEvaluationTrends(skillId) });
   });
 
   // Dependency graph
-  app.get("/api/graph", (c) => {
-    return c.json({ graph: store.getDependencyGraph() });
+  app.get("/api/graph", async (c) => {
+    return c.json({ graph: await store.getDependencyGraph() });
   });
 
   app.post("/api/graph/preview", async (c) => {
@@ -457,7 +513,7 @@ export function createApp(options: CreateAppOptions): Hono {
   });
 
   // Import & static analysis endpoints (zero script execution!)
-  app.post("/api/import/sample", (c) => {
+  app.post("/api/import/sample", async (c) => {
     if (!fs.existsSync(sampleRepoDir)) {
       return c.json({ error: "Bundled sample repository fixture was not found on disk." }, 404);
     }
@@ -466,7 +522,7 @@ export function createApp(options: CreateAppOptions): Hono {
       sourceLabel: "sample-repo (Acme Payments)",
       sourceType: "sample-fixture",
     });
-    const importRecord = store.saveImportRecord(report);
+    const importRecord = await store.saveImportRecord(report);
     return c.json({ importRecord, report });
   });
 
@@ -494,7 +550,7 @@ export function createApp(options: CreateAppOptions): Hono {
       sourceLabel: path.basename(safeDir) || "local-project",
       sourceType: "local",
     });
-    const importRecord = store.saveImportRecord(report);
+    const importRecord = await store.saveImportRecord(report);
     return c.json({ importRecord, report });
   });
 
@@ -514,7 +570,7 @@ export function createApp(options: CreateAppOptions): Hono {
         sourceType: "github",
         repositoryUrl: fetched.ref.normalizedUrl,
       });
-      const importRecord = store.saveImportRecord(report);
+      const importRecord = await store.saveImportRecord(report);
       return c.json({
         importRecord,
         report,
@@ -552,7 +608,7 @@ export function createApp(options: CreateAppOptions): Hono {
           sourceType: "archive",
         },
       );
-      const importRecord = store.saveImportRecord(report);
+      const importRecord = await store.saveImportRecord(report);
       return c.json({ kind: "repo-analysis", importRecord, report });
     }
 
@@ -563,10 +619,9 @@ export function createApp(options: CreateAppOptions): Hono {
     const bytes = Uint8Array.from(Buffer.from(parsed.data.contentBase64, "base64"));
     const zip = await JSZip.loadAsync(bytes);
 
-    // Check if archive is a packaged SkillForge bundle first
     if (zip.files["skillforge.json"] && zip.files["CHECKSUMS.sha256"]) {
       const versionMap = Object.fromEntries(
-        store.listSkills().map((r) => [r.skill.id, r.skill.version]),
+        (await store.listSkills()).map((r) => [r.skill.id, r.skill.version]),
       );
       const verifyResult = await verifyAndUnpackSkillArchive(bytes, {
         existingSkillVersions: versionMap,
@@ -608,32 +663,50 @@ export function createApp(options: CreateAppOptions): Hono {
       sourceLabel: parsed.data.filename,
       sourceType: "archive",
     });
-    const importRecord = store.saveImportRecord(report);
+    const importRecord = await store.saveImportRecord(report);
     return c.json({ kind: "repo-analysis", importRecord, report });
   });
 
-  app.get("/api/imports", (c) => {
-    return c.json({ imports: store.listImportRecords(25) });
+  app.get("/api/imports", async (c) => {
+    return c.json({ imports: await store.listImportRecords(25) });
   });
 
-  // Pack, export & roundtrip verify
+  // Ephemeral dev Ed25519 key generation (never stored on server)
+  app.post("/api/keys/ephemeral", async (c) => {
+    const keyPair = await generateSigningKeyPair();
+    return c.json({ keyPair });
+  });
+
+  // Pack, sign, export & roundtrip verify
   app.post("/api/skills/:id/pack", async (c) => {
     const id = c.req.param("id");
-    const record = store.getSkill(id);
+    const record = await store.getSkill(id);
     if (!record) {
       return c.json({ error: `Skill '${id}' not found.` }, 404);
     }
+    const rawBody = await c.req.json().catch(() => ({}));
+    const bodyParsed = PackRequestSchema.safeParse(rawBody);
+    const signingKey =
+      bodyParsed.success && bodyParsed.data.privateKeyPem
+        ? {
+            privateKeyPem: bodyParsed.data.privateKeyPem,
+            publicKeyPem: bodyParsed.data.publicKeyPem,
+          }
+        : undefined;
+
     const versionMap = Object.fromEntries(
-      store.listSkills().map((r) => [r.skill.id, r.skill.version]),
+      (await store.listSkills()).map((r) => [r.skill.id, r.skill.version]),
     );
     try {
       const packed = await packSkillPackage(record.skill, {
         existingSkillVersions: versionMap,
+        signingKey,
       });
       return c.json({
         packageFilename: packed.packageFilename,
         manifest: packed.manifest,
         checksums: packed.checksums,
+        signature: packed.signature,
         files: Object.keys(packed.files).sort(),
         archiveBase64: packed.archiveBase64,
       });
@@ -642,9 +715,9 @@ export function createApp(options: CreateAppOptions): Hono {
     }
   });
 
-  app.get("/api/skills/:id/export", (c) => {
+  app.get("/api/skills/:id/export", async (c) => {
     const id = c.req.param("id");
-    const record = store.getSkill(id);
+    const record = await store.getSkill(id);
     if (!record) {
       return c.json({ error: `Skill '${id}' not found.` }, 404);
     }
@@ -663,7 +736,7 @@ export function createApp(options: CreateAppOptions): Hono {
     }
 
     const versionMap = Object.fromEntries(
-      store.listSkills().map((r) => [r.skill.id, r.skill.version]),
+      (await store.listSkills()).map((r) => [r.skill.id, r.skill.version]),
     );
 
     if (parsed.data.archiveBase64) {
@@ -671,6 +744,7 @@ export function createApp(options: CreateAppOptions): Hono {
         const bytes = Uint8Array.from(Buffer.from(parsed.data.archiveBase64, "base64"));
         const verifyResult = await verifyAndUnpackSkillArchive(bytes, {
           existingSkillVersions: versionMap,
+          expectedPublicKeyPem: parsed.data.expectedPublicKeyPem,
         });
         return c.json({ verifyResult });
       } catch (err) {
@@ -694,6 +768,9 @@ export function createApp(options: CreateAppOptions): Hono {
           skill: parsedManifest.manifest,
           integrityVerified: validation.valid,
           checksumErrors: [],
+          signaturePresent: false,
+          signatureVerified: false,
+          signatureErrors: [],
           validation,
           filesFound: ["skillforge.json"],
         },

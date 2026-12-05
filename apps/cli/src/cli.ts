@@ -8,11 +8,13 @@ import {
   detectFormatFromPath,
   diffSkillPackages,
   exportSkillForTarget,
+  generateSigningKeyPair,
   packSkillPackage,
   parseAgentsOrClaudeMarkdown,
   parseCursorRules,
   parseSkillForgeManifest,
   parseSkillMarkdown,
+  resolveSkillLockfile,
   validateSkillPackage,
   verifyAndUnpackSkillArchive,
   type ExportTarget,
@@ -104,7 +106,7 @@ export function createCliProgram(
   program
     .name("skillforge")
     .description("Build, test, and ship agent skills like software.")
-    .version("0.1.0");
+    .version("0.2.0");
 
   program
     .command("validate <target>")
@@ -196,50 +198,67 @@ export function createCliProgram(
 
   program
     .command("test <target>")
-    .description("Run deterministic evaluation benchmark against a skill inside isolated worker")
+    .description("Run evaluation benchmark against a skill inside isolated worker")
     .option("-b, --benchmark <id>", "Benchmark suite id", "core-skill-quality")
     .option("-s, --seed <number>", "Deterministic evaluation seed", "42")
+    .option("-a, --adapter <mode>", "Evaluation adapter mode: deterministic|llm", "deterministic")
     .option("--json", "Emit JSON output", false)
-    .action(async (target: string, opts: { benchmark: string; seed: string; json: boolean }) => {
-      const loaded = await loadSkillFromTarget(target);
-      const worker = new EvaluationWorkerClient();
-      const existingSkillVersions = Object.fromEntries(
-        SEEDED_DEMO_SKILLS.map((s) => [s.id, s.version]),
-      );
-      const { report, sandboxStatus, workerPid } = await worker.runEvaluation({
-        skill: loaded.skill,
-        benchmarkId: opts.benchmark,
-        seed: Number(opts.seed) || 42,
-        existingSkillVersions,
-      });
+    .action(
+      async (
+        target: string,
+        opts: { benchmark: string; seed: string; adapter: string; json: boolean },
+      ) => {
+        const loaded = await loadSkillFromTarget(target);
+        const worker = new EvaluationWorkerClient();
+        const existingSkillVersions = Object.fromEntries(
+          SEEDED_DEMO_SKILLS.map((s) => [s.id, s.version]),
+        );
+        const adapterMode = opts.adapter === "llm" ? "llm" : "deterministic";
+        const { report, sandboxStatus, workerPid } = await worker.runEvaluation({
+          skill: loaded.skill,
+          benchmarkId: opts.benchmark,
+          seed: Number(opts.seed) || 42,
+          existingSkillVersions,
+          adapterMode,
+        });
 
-      if (opts.json) {
-        out(JSON.stringify({ report, sandboxStatus, workerPid }, null, 2));
-      } else {
-        out(
-          `Evaluation: ${report.skillId}@${report.skillVersion} [${report.benchmarkId}@${report.benchmarkVersion}]`,
-        );
-        out(`Sandbox:    ${sandboxStatus.mode} (worker PID ${workerPid})`);
-        out(
-          `Scores:     Composite=${report.metrics.compositeScore} | PassRate=${report.metrics.passRate}% | Correctness=${report.metrics.correctness} | Safety=${report.metrics.safety} | Reliability=${report.metrics.reliability} | Latency=${report.metrics.latencyMs}ms`,
-        );
-        for (const c of report.caseResults) {
-          out(`  ${c.passed ? "PASS" : "FAIL"} ${c.caseId}: ${c.name} — ${c.details}`);
+        if (opts.json) {
+          out(JSON.stringify({ report, sandboxStatus, workerPid }, null, 2));
+        } else {
+          out(
+            `Evaluation: ${report.skillId}@${report.skillVersion} [${report.benchmarkId}@${report.benchmarkVersion}]`,
+          );
+          out(`Sandbox:    ${sandboxStatus.mode} (worker PID ${workerPid})`);
+          out(
+            `Scores:     Composite=${report.metrics.compositeScore} | PassRate=${report.metrics.passRate}% | Correctness=${report.metrics.correctness} | Safety=${report.metrics.safety} | Reliability=${report.metrics.reliability} | Latency=${report.metrics.latencyMs}ms`,
+          );
+          for (const c of report.caseResults) {
+            out(`  ${c.passed ? "PASS" : "FAIL"} ${c.caseId}: ${c.name} — ${c.details}`);
+          }
         }
-      }
-      if (report.metrics.passRate < 100) {
-        process.exitCode = 1;
-      }
-    });
+        if (report.metrics.passRate < 100) {
+          process.exitCode = 1;
+        }
+      },
+    );
 
   program
     .command("pack <target>")
-    .description("Validate and package a skill into a checksummed .skillpack.zip archive")
+    .description(
+      "Validate and package a skill into a checksummed (optionally signed) .skillpack.zip",
+    )
     .option("-o, --out <file>", "Output archive path")
+    .option(
+      "-s, --sign <privateKeyPem>",
+      "Sign package CHECKSUMS.sha256 with Ed25519 private key PEM",
+    )
     .option("--json", "Emit JSON output", false)
-    .action(async (target: string, opts: { out?: string; json: boolean }) => {
+    .action(async (target: string, opts: { out?: string; sign?: string; json: boolean }) => {
       const loaded = await loadSkillFromTarget(target);
-      const packed = await packSkillPackage(loaded.skill);
+      const signingKey = opts.sign
+        ? { privateKeyPem: fs.readFileSync(path.resolve(opts.sign), "utf8") }
+        : undefined;
+      const packed = await packSkillPackage(loaded.skill, { signingKey });
       const outPath = path.resolve(opts.out ?? packed.packageFilename);
       fs.mkdirSync(path.dirname(outPath), { recursive: true });
       fs.writeFileSync(outPath, packed.archiveBytes);
@@ -251,6 +270,7 @@ export function createCliProgram(
               packageFilename: path.basename(outPath),
               outputPath: outPath,
               checksums: packed.checksums,
+              signature: packed.signature,
               files: Object.keys(packed.files).sort(),
             },
             null,
@@ -259,7 +279,108 @@ export function createCliProgram(
         );
       } else {
         out(`Packed ${loaded.skill.id}@${loaded.skill.version} -> ${outPath}`);
+        if (packed.signature) {
+          out(`Signed with Ed25519 key fingerprint: ${packed.signature.fingerprint}`);
+        }
         out(`Files: ${Object.keys(packed.files).sort().join(", ")}`);
+      }
+    });
+
+  program
+    .command("keygen")
+    .description("Generate an Ed25519 signing keypair (.pub.pem + .key.pem) for skill attestations")
+    .option("-o, --out-dir <dir>", "Directory to write key files", ".")
+    .option("-p, --prefix <name>", "Key filename prefix", "skillforge-signing")
+    .option("--json", "Emit JSON keypair metadata", false)
+    .action(async (opts: { outDir: string; prefix: string; json: boolean }) => {
+      const pair = await generateSigningKeyPair();
+      const outDir = path.resolve(opts.outDir);
+      fs.mkdirSync(outDir, { recursive: true });
+      const privPath = path.join(outDir, `${opts.prefix}.key.pem`);
+      const pubPath = path.join(outDir, `${opts.prefix}.pub.pem`);
+      fs.writeFileSync(privPath, pair.privateKeyPem, { encoding: "utf8", mode: 0o600 });
+      fs.writeFileSync(pubPath, pair.publicKeyPem, "utf8");
+      if (opts.json) {
+        out(
+          JSON.stringify(
+            {
+              algorithm: pair.algorithm,
+              fingerprint: pair.fingerprint,
+              privateKeyPath: privPath,
+              publicKeyPath: pubPath,
+            },
+            null,
+            2,
+          ),
+        );
+      } else {
+        out(`Generated Ed25519 keypair (fingerprint: ${pair.fingerprint})`);
+        out(`Private key: ${privPath}`);
+        out(`Public key:  ${pubPath}`);
+      }
+    });
+
+  program
+    .command("verify <archive>")
+    .description("Verify SHA-256 checksums, JSON Schema, and Ed25519 signature of a .skillpack.zip")
+    .option(
+      "-k, --pubkey <publicKeyPem>",
+      "Verify signer matches an expected Ed25519 SPKI public key PEM",
+    )
+    .option("--json", "Emit JSON verification report", false)
+    .action(async (archive: string, opts: { pubkey?: string; json: boolean }) => {
+      const resolved = path.resolve(archive);
+      const bytes = fs.readFileSync(resolved);
+      const expectedPublicKeyPem = opts.pubkey
+        ? fs.readFileSync(path.resolve(opts.pubkey), "utf8")
+        : undefined;
+      const result = await verifyAndUnpackSkillArchive(new Uint8Array(bytes), {
+        expectedPublicKeyPem,
+      });
+      if (opts.json) {
+        out(JSON.stringify(result, null, 2));
+      } else {
+        out(
+          `Verify ${result.skill.id}@${result.skill.version}: integrity=${result.integrityVerified}, signed=${result.signaturePresent}, sigValid=${result.signatureVerified}`,
+        );
+        if (result.signerFingerprint) {
+          out(`Signer fingerprint: ${result.signerFingerprint}`);
+        }
+        for (const err of [...result.checksumErrors, ...result.signatureErrors]) {
+          out(`  [ERROR] ${err}`);
+        }
+      }
+      if (!result.integrityVerified) {
+        process.exitCode = 1;
+      }
+    });
+
+  program
+    .command("lock <target>")
+    .description("Resolve transitive dependency closure into skillforge.lock.json")
+    .option("-o, --out <file>", "Write lockfile JSON to path")
+    .option("--json", "Emit JSON lockfile", false)
+    .action(async (target: string, opts: { out?: string; json: boolean }) => {
+      const loaded = await loadSkillFromTarget(target);
+      const catalog = [...SEEDED_DEMO_SKILLS];
+      if (!catalog.some((s) => s.id === loaded.skill.id)) {
+        catalog.push(loaded.skill);
+      }
+      const lockfile = await resolveSkillLockfile(loaded.skill.id, catalog);
+      if (opts.out) {
+        const dest = path.resolve(opts.out);
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        fs.writeFileSync(dest, JSON.stringify(lockfile, null, 2), "utf8");
+      }
+      if (opts.json || !opts.out) {
+        out(JSON.stringify(lockfile, null, 2));
+      } else {
+        out(
+          `Wrote lockfile (${lockfile.resolvedSkills.length} skills, healthy=${lockfile.healthy}) -> ${path.resolve(opts.out)}`,
+        );
+      }
+      if (!lockfile.healthy) {
+        process.exitCode = 1;
       }
     });
 

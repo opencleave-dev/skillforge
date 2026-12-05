@@ -134,5 +134,100 @@ describe("@skillforge/cli commands", () => {
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
-  });
+  }, 30000);
+
+  it("generates Ed25519 keys, signs archives, verifies keys, and emits transitive lockfile", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "skillforge-cli-v2-"));
+    try {
+      const keygenA = await runCli([
+        "keygen",
+        "--out-dir",
+        tmpDir,
+        "--prefix",
+        "signer-a",
+        "--json",
+      ]);
+      expect(keygenA.exitCode).toBe(0);
+      const keyMetaA = JSON.parse(keygenA.stdout) as {
+        fingerprint: string;
+        privateKeyPath: string;
+        publicKeyPath: string;
+      };
+      expect(keyMetaA.fingerprint).toMatch(/^[a-f0-9]{64}$/);
+      expect(fs.existsSync(keyMetaA.privateKeyPath)).toBe(true);
+      expect(fs.existsSync(keyMetaA.publicKeyPath)).toBe(true);
+
+      const signedArchive = path.join(tmpDir, "pr-review-signed.skillpack.zip");
+      const signedPackRes = await runCli([
+        "pack",
+        "pr-review-gatekeeper",
+        "--sign",
+        keyMetaA.privateKeyPath,
+        "--out",
+        signedArchive,
+        "--json",
+      ]);
+      expect(signedPackRes.exitCode).toBe(0);
+
+      const verifySigned = await runCli([
+        "verify",
+        signedArchive,
+        "--pubkey",
+        keyMetaA.publicKeyPath,
+        "--json",
+      ]);
+      expect(verifySigned.exitCode).toBe(0);
+      const verifySignedJson = JSON.parse(verifySigned.stdout) as {
+        integrityVerified: boolean;
+        signaturePresent: boolean;
+        signatureVerified: boolean;
+        signerFingerprint: string;
+      };
+      expect(verifySignedJson.integrityVerified).toBe(true);
+      expect(verifySignedJson.signaturePresent).toBe(true);
+      expect(verifySignedJson.signatureVerified).toBe(true);
+      expect(verifySignedJson.signerFingerprint).toBe(keyMetaA.fingerprint);
+
+      const keygenB = await runCli([
+        "keygen",
+        "--out-dir",
+        tmpDir,
+        "--prefix",
+        "signer-b",
+        "--json",
+      ]);
+      expect(keygenB.exitCode).toBe(0);
+      const keyMetaB = JSON.parse(keygenB.stdout) as { publicKeyPath: string };
+
+      const verifyWrongKey = await runCli([
+        "verify",
+        signedArchive,
+        "--pubkey",
+        keyMetaB.publicKeyPath,
+        "--json",
+      ]);
+      expect(verifyWrongKey.exitCode).toBe(1);
+      const wrongJson = JSON.parse(verifyWrongKey.stdout) as {
+        integrityVerified: boolean;
+        signatureVerified: boolean;
+      };
+      expect(wrongJson.integrityVerified).toBe(false);
+      expect(wrongJson.signatureVerified).toBe(false);
+
+      const lockPath = path.join(tmpDir, "skillforge.lock.json");
+      const lockRes = await runCli(["lock", "pr-review-gatekeeper", "--out", lockPath, "--json"]);
+      expect(lockRes.exitCode).toBe(0);
+      expect(fs.existsSync(lockPath)).toBe(true);
+      const lockJson = JSON.parse(fs.readFileSync(lockPath, "utf8")) as {
+        lockfileVersion: string;
+        rootSkillId: string;
+        healthy: boolean;
+      };
+      expect(lockJson.lockfileVersion).toBe("1.0.0");
+      expect(lockJson.rootSkillId).toBe("pr-review-gatekeeper");
+      expect(lockJson.healthy).toBe(true);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }, 30000);
 });

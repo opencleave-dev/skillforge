@@ -3,6 +3,7 @@ import {
   PACKAGE_SCHEMA_VERSION,
   type DependencyGraphReport,
   type DependencyNode,
+  type SkillLockfile,
   type SkillPackage,
 } from "@skillforge/core";
 import {
@@ -140,6 +141,7 @@ export function DependencyGraphView() {
   const [previewCycle, setPreviewCycle] = useState(false);
   const [zoom, setZoom] = useState(1);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [nodeLockfile, setNodeLockfile] = useState<SkillLockfile | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -507,6 +509,38 @@ export function DependencyGraphView() {
                     </div>
                   ))}
               </div>
+              {selectedNode.nodeType === "skill" &&
+                selectedNode.skillId &&
+                !selectedNode.missing &&
+                !previewCycle && (
+                  <div className="pt-2 border-t sf-border space-y-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        api
+                          .getSkillLockfile(selectedNode.skillId!)
+                          .then((res) => setNodeLockfile(res.lockfile))
+                          .catch(() => setNodeLockfile(null));
+                      }}
+                      className="w-full px-3 py-1.5 rounded-lg text-xs font-medium sf-panel-2 hover:border-cyan-500/50"
+                    >
+                      Resolve Transitive Lockfile
+                    </button>
+                    {nodeLockfile && nodeLockfile.rootSkillId === selectedNode.skillId && (
+                      <div className="sf-inset rounded-lg p-2.5 font-mono text-[11px] space-y-1">
+                        <div className="text-cyan-400">
+                          {nodeLockfile.resolvedSkills.length} locked skill(s) • maxRisk:
+                          {nodeLockfile.maxEffectiveRisk}
+                        </div>
+                        <div className="sf-muted">
+                          {nodeLockfile.resolvedSkills
+                            .map((s) => `${s.skillId}@${s.version}`)
+                            .join(", ")}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
             </div>
           ) : (
             <p className="text-xs sf-muted">

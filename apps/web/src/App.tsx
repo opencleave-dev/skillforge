@@ -125,7 +125,7 @@ export function App() {
               <div className="flex items-center gap-2">
                 <h1 className="text-base font-bold tracking-tight">SkillForge</h1>
                 <span className="font-mono text-[10px] px-1.5 py-0.5 rounded sf-inset sf-muted">
-                  v0.1.0
+                  v0.2.0
                 </span>
               </div>
               <p className="text-xs sf-muted">Build, test, and ship agent skills like software.</p>

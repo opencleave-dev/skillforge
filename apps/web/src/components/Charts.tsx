@@ -1,4 +1,4 @@
-import type { RiskClass, SkillCategory } from "@skillforge/core";
+import type { EvaluationTrendPoint, RiskClass, SkillCategory } from "@skillforge/core";
 
 export function RiskBadge({ risk }: { risk: RiskClass }) {
   const styles: Record<RiskClass, string> = {
@@ -132,6 +132,104 @@ export function RadarMetricsChart({ data, size = 268 }: { data: RadarPoint[]; si
               className="font-mono"
             >
               {d.label} ({Math.round(d.value)})
+            </text>
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
+export function EvaluationTrendChart({ points }: { points: EvaluationTrendPoint[] }) {
+  if (points.length === 0) {
+    return (
+      <div className="text-xs sf-muted py-4 text-center">
+        Run at least one evaluation to build a version trend history.
+      </div>
+    );
+  }
+  const width = 560;
+  const height = 140;
+  const padX = 28;
+  const padY = 20;
+  const innerW = width - padX * 2;
+  const innerH = height - padY * 2;
+
+  const coord = (idx: number, val: number) => {
+    const x = points.length === 1 ? padX + innerW / 2 : padX + (idx / (points.length - 1)) * innerW;
+    const y = padY + innerH - (Math.max(0, Math.min(100, val)) / 100) * innerH;
+    return { x, y };
+  };
+
+  const compositePath = points
+    .map((p, i) => {
+      const c = coord(i, p.compositeScore);
+      return `${i === 0 ? "M" : "L"} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`;
+    })
+    .join(" ");
+
+  const safetyPath = points
+    .map((p, i) => {
+      const c = coord(i, p.safety);
+      return `${i === 0 ? "M" : "L"} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`;
+    })
+    .join(" ");
+
+  return (
+    <svg
+      viewBox={`0 0 ${width} ${height}`}
+      role="img"
+      aria-label="Evaluation score trend chart"
+      className="w-full h-36 overflow-visible"
+    >
+      {[50, 75, 100].map((val) => {
+        const y = padY + innerH - (val / 100) * innerH;
+        return (
+          <g key={val}>
+            <line
+              x1={padX}
+              y1={y}
+              x2={width - padX}
+              y2={y}
+              stroke="currentColor"
+              strokeOpacity={0.12}
+              strokeDasharray="3 3"
+            />
+            <text
+              x={padX - 6}
+              y={y + 3}
+              textAnchor="end"
+              fontSize="9"
+              fill="currentColor"
+              opacity={0.6}
+              className="font-mono"
+            >
+              {val}
+            </text>
+          </g>
+        );
+      })}
+      {points.length > 1 && (
+        <>
+          <path d={safetyPath} fill="none" stroke="#06b6d4" strokeWidth={1.6} strokeOpacity={0.8} />
+          <path d={compositePath} fill="none" stroke="#f59e0b" strokeWidth={2.2} />
+        </>
+      )}
+      {points.map((p, i) => {
+        const c = coord(i, p.compositeScore);
+        return (
+          <g key={p.evaluationId}>
+            <circle cx={c.x} cy={c.y} r={3.8} fill="#f59e0b" />
+            <text
+              x={c.x}
+              y={height - 2}
+              textAnchor="middle"
+              fontSize="9"
+              fill="currentColor"
+              opacity={0.75}
+              className="font-mono"
+            >
+              v{p.skillVersion} ({Math.round(p.compositeScore)})
             </text>
           </g>
         );

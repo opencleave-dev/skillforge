@@ -236,6 +236,7 @@ export const api = {
     filename: string;
     contentBase64?: string;
     files?: Array<{ path: string; content: string }>;
+    expectedPublicKeyPem?: string;
   }) =>
     requestJson<
       | { kind: "repo-analysis"; report: RepoAnalysisReport }

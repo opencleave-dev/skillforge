@@ -356,6 +356,56 @@ describe("@skillforge/server full API & acceptance flow", () => {
     const llmEvalErr = (await llmEvalRes.json()) as { error: string };
     expect(llmEvalErr.error).toMatch(/SKILLFORGE_LLM_PROVIDER/i);
 
+    // 5. /api/import/archive corrupt ZIP rejection & Ed25519 expectedPublicKeyPem pinning
+    const badZipRes = await app.request("/api/import/archive", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        filename: "broken.skillpack.zip",
+        contentBase64: Buffer.from("not-a-valid-zip-payload").toString("base64"),
+      }),
+    });
+    expect(badZipRes.status).toBe(400);
+
+    const archiveGoodKey = await app.request("/api/import/archive", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        filename: "signed.skillpack.zip",
+        contentBase64: packed.archiveBase64,
+        expectedPublicKeyPem: keyA.publicKeyPem,
+      }),
+    });
+    expect(archiveGoodKey.status).toBe(200);
+    const archiveGoodJson = (await archiveGoodKey.json()) as {
+      kind: string;
+      verifyResult: { integrityVerified: boolean; signatureVerified: boolean };
+    };
+    expect(archiveGoodJson.kind).toBe("skill-package");
+    expect(archiveGoodJson.verifyResult.integrityVerified).toBe(true);
+    expect(archiveGoodJson.verifyResult.signatureVerified).toBe(true);
+
+    const archiveWrongKey = await app.request("/api/import/archive", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        filename: "signed.skillpack.zip",
+        contentBase64: packed.archiveBase64,
+        expectedPublicKeyPem: keyB.publicKeyPem,
+      }),
+    });
+    expect(archiveWrongKey.status).toBe(200);
+    const archiveWrongJson = (await archiveWrongKey.json()) as {
+      verifyResult: {
+        integrityVerified: boolean;
+        signatureVerified: boolean;
+        signatureErrors: string[];
+      };
+    };
+    expect(archiveWrongJson.verifyResult.integrityVerified).toBe(false);
+    expect(archiveWrongJson.verifyResult.signatureVerified).toBe(false);
+    expect(archiveWrongJson.verifyResult.signatureErrors.length).toBeGreaterThan(0);
+
     store.close();
   });
 });

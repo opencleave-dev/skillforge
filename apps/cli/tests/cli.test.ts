@@ -45,8 +45,14 @@ describe("@skillforge/cli commands", () => {
 
     const docRes = await runCli(["doctor", "--json"]);
     expect(docRes.exitCode).toBe(0);
-    const parsed = JSON.parse(docRes.stdout) as { sandbox: { mode: string } };
+    const parsed = JSON.parse(docRes.stdout) as {
+      storeDriver: string;
+      sandbox: { mode: string };
+      modelAdapters: Array<{ id: string }>;
+    };
+    expect(["sqlite", "postgres"]).toContain(parsed.storeDriver);
     expect(["static-only", "container-isolated"]).toContain(parsed.sandbox.mode);
+    expect(parsed.modelAdapters.length).toBeGreaterThanOrEqual(3);
   });
 
   it("validates good skills (exit 0) and rejects adversarial manifests (exit 1)", async () => {

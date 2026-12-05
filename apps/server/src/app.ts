@@ -8,6 +8,8 @@ import { z } from "zod";
 import {
   BENCHMARK_SUITES,
   EVAL_CONFIG_VERSION,
+  MAX_ARCHIVE_ENTRIES,
+  MAX_ARCHIVE_UNCOMPRESSED_BYTES,
   SKILLFORGE_PACKAGE_JSON_SCHEMA,
   analyzeRepositoryFiles,
   buildDependencyGraph,
@@ -93,6 +95,7 @@ const ArchiveImportSchema = z.object({
     )
     .max(100)
     .optional(),
+  expectedPublicKeyPem: z.string().max(4096).optional(),
 });
 
 const PackRequestSchema = z.object({
@@ -617,20 +620,46 @@ export function createApp(options: CreateAppOptions): Hono {
     }
 
     const bytes = Uint8Array.from(Buffer.from(parsed.data.contentBase64, "base64"));
-    const zip = await JSZip.loadAsync(bytes);
+    let zip: JSZip;
+    try {
+      zip = await JSZip.loadAsync(bytes);
+    } catch {
+      return c.json({ error: "Invalid or corrupted ZIP archive payload." }, 400);
+    }
+
+    const entryList = Object.entries(zip.files);
+    if (entryList.length > MAX_ARCHIVE_ENTRIES) {
+      return c.json(
+        {
+          error: `Rejected ZIP archive: contains ${entryList.length} entries, exceeding maximum of ${MAX_ARCHIVE_ENTRIES}.`,
+        },
+        400,
+      );
+    }
 
     if (zip.files["skillforge.json"] && zip.files["CHECKSUMS.sha256"]) {
       const versionMap = Object.fromEntries(
         (await store.listSkills()).map((r) => [r.skill.id, r.skill.version]),
       );
-      const verifyResult = await verifyAndUnpackSkillArchive(bytes, {
-        existingSkillVersions: versionMap,
-      });
-      return c.json({ kind: "skill-package", verifyResult });
+      try {
+        const verifyResult = await verifyAndUnpackSkillArchive(bytes, {
+          existingSkillVersions: versionMap,
+          expectedPublicKeyPem: parsed.data.expectedPublicKeyPem,
+        });
+        return c.json({ kind: "skill-package", verifyResult });
+      } catch (err) {
+        return c.json(
+          { error: err instanceof Error ? err.message : "Skill package unpack failed." },
+          400,
+        );
+      }
     }
 
     const virtualFiles: VirtualRepoFile[] = [];
-    for (const [entryPath, zipEntry] of Object.entries(zip.files)) {
+    const decoder = new TextDecoder("utf-8", { fatal: false });
+    let totalUncompressedBytes = 0;
+
+    for (const [entryPath, zipEntry] of entryList) {
       const rawOriginalName = (zipEntry as unknown as { unsafeOriginalName?: string })
         .unsafeOriginalName;
       if (rawOriginalName) {
@@ -651,11 +680,21 @@ export function createApp(options: CreateAppOptions): Hono {
           400,
         );
       }
-      const content = await zipEntry.async("string");
+      const rawBytes = await zipEntry.async("uint8array");
+      totalUncompressedBytes += rawBytes.byteLength;
+      if (totalUncompressedBytes > MAX_ARCHIVE_UNCOMPRESSED_BYTES) {
+        return c.json(
+          {
+            error: `Rejected ZIP archive: uncompressed size exceeds ${MAX_ARCHIVE_UNCOMPRESSED_BYTES} byte limit.`,
+          },
+          400,
+        );
+      }
+      const content = decoder.decode(rawBytes);
       virtualFiles.push({
         path: clean,
         content,
-        sizeBytes: Buffer.byteLength(content, "utf8"),
+        sizeBytes: rawBytes.byteLength,
       });
     }
 

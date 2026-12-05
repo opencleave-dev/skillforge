@@ -13,6 +13,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **PostgreSQL Persistence Path (`@skillforge/db`)**: `PostgresSkillStore` (`pg@8.23.1`) implementing `AsyncSkillStore` with parameterized SQL queries, `POSTGRES_MIGRATIONS`, transactional `upsertSkill`, and `createAsyncSkillStoreFromEnv()` auto-selecting PostgreSQL via `DATABASE_URL` with zero-config `SqliteSkillStore` fallback.
 - **Transitive Lockfiles & Contract Playground (`@skillforge/core`, API, CLI, Web UI)**: Deterministic `skillforge.lock.json` dependency closure resolver (`resolveSkillLockfile`) detecting cycles/version conflicts and computing effective privilege ceilings (`GET /api/skills/:id/lock`, CLI `lock`, UI resolver in `ExportModal` and `DependencyGraphView`), plus interactive **Live Input Contract Playground** in `StudioView` (`POST /api/skills/:id/contract-test`, `testSkillInputContract`, `generateSampleContractInput`).
 
+### Fixed & Hardened
+
+- **Signature & Decompression Hardening (`@skillforge/core`, `@skillforge/server`)**: Enforced `signedFile === "CHECKSUMS.sha256"` and non-empty signature checks in `verifyChecksumsSignature`, added `MAX_ARCHIVE_ENTRIES` (`200`) and `MAX_ARCHIVE_UNCOMPRESSED_BYTES` (`16 MiB`) ZIP-bomb guards in `verifyAndUnpackSkillArchive` and `/api/import/archive`, handled corrupt ZIP uploads with HTTP `400`, and supported optional `expectedPublicKeyPem` pinning on archive imports.
+- **PostgreSQL Pool Session Pinning & N+1 Removal (`@skillforge/db`)**: Added `connect()` session pinning (`PgClientLike`) so `upsertSkill()` transactions execute atomically on a single PostgreSQL client, and batched `PostgresSkillStore.listSkills()` evaluation/version metadata into 3 concurrent queries.
+- **Charts, Provenance UI & CLI Diagnostics (`@skillforge/web`, `@skillforge/cli`)**: Increased `RadarMetricsChart` padding to prevent label overlap, made overlapping `EvaluationTrendChart` Safety/Composite lines visually distinct with hover tooltips and score deltas, added **Copy Public Key** in `ExportModal`, added optional trusted Ed25519 SPKI verification + full error display in `ImportView`, made `EvalLabView` adapter notes dynamic, and expanded `skillforge doctor` to report store driver and adapter readiness.
+
 ## [0.1.0] - 2026-12-05
 
 ### Added

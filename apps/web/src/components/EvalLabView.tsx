@@ -73,7 +73,16 @@ export function EvalLabView({
       .catch(() => {});
   }, [skillId]);
 
-  const llmConfigured = modelAdapters.some((m) => m.mode === "llm-configured" && m.configured);
+  const llmAdapter = modelAdapters.find((m) => m.mode === "llm-configured" && m.configured);
+  const llmConfigured = Boolean(llmAdapter);
+  const lastDelta =
+    trends.length >= 2
+      ? Number(
+          (
+            trends[trends.length - 1]!.compositeScore - trends[trends.length - 2]!.compositeScore
+          ).toFixed(1),
+        )
+      : null;
 
   async function runEval() {
     if (!skillId) return;
@@ -195,12 +204,25 @@ export function EvalLabView({
           <div>
             <div className="font-semibold">Evaluation Adapter</div>
             <p className="sf-muted mt-0.5">
-              Active:{" "}
-              <span className="font-mono text-cyan-300">
-                {modelAdapters.find((m) => m.configured)?.name ??
-                  "Deterministic Built-In Evaluator"}
-              </span>{" "}
-              (zero external API keys required)
+              {adapterMode === "llm" ? (
+                llmAdapter ? (
+                  <>
+                    Selected: <span className="font-mono text-emerald-300">{llmAdapter.name}</span>{" "}
+                    (env credentials active)
+                  </>
+                ) : (
+                  <>
+                    Selected: <span className="font-mono text-amber-300">Live LLM Adapter</span>{" "}
+                    (configure SKILLFORGE_LLM_PROVIDER + SKILLFORGE_LLM_API_KEY)
+                  </>
+                )
+              ) : (
+                <>
+                  Selected:{" "}
+                  <span className="font-mono text-cyan-300">Deterministic Built-In Evaluator</span>{" "}
+                  (zero external API keys required)
+                </>
+              )}
             </p>
           </div>
         </div>
@@ -294,6 +316,17 @@ export function EvalLabView({
                 <span className="flex items-center gap-1.5">
                   <TrendingUp className="w-3.5 h-3.5 text-amber-400" />
                   Evaluation History Trend ({trends.length} run{trends.length === 1 ? "" : "s"})
+                  {lastDelta !== null && (
+                    <span
+                      className={`font-mono text-[10px] px-1.5 py-0.5 rounded ${
+                        lastDelta >= 0
+                          ? "bg-emerald-500/15 text-emerald-300"
+                          : "bg-rose-500/15 text-rose-300"
+                      }`}
+                    >
+                      {lastDelta >= 0 ? `+${lastDelta}` : lastDelta} vs prev
+                    </span>
+                  )}
                 </span>
                 <span className="font-mono text-[10px] sf-muted">
                   Amber: Composite • Cyan: Safety

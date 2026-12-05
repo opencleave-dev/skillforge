@@ -12,7 +12,7 @@ V1 established deterministic evaluation, checksummed `.skillpack.zip` archives, 
 
 - **Ed25519 via WebCrypto**: Sign `CHECKSUMS.sha256` into `SIGNATURE.ed25519.json` using standard WebCrypto Ed25519 SPKI/PKCS8 PEM keys without native crypto dependencies.
 - **Async Live Adapters with Explicit Env Opt-In**: Keep `DeterministicBuiltInAdapter` as the default; enable `OpenAICompatibleAdapter` or `GeminiAdapter` only when `SKILLFORGE_LLM_PROVIDER` and `SKILLFORGE_LLM_API_KEY` are explicitly configured, enforcing timeout and character caps.
-- **PostgreSQL `SkillStore`**: Implement `PostgresSkillStore` using `pg` behind the existing `SkillStore` interface and select it via `createSkillStoreFromEnv()` when `DATABASE_URL` targets Postgres.
+- **PostgreSQL `AsyncSkillStore`**: Implement `PostgresSkillStore` using `pg` behind `AsyncSkillStore` and select it via `createAsyncSkillStoreFromEnv()` when `DATABASE_URL` targets Postgres.
 
 ## Consequences & Rollback
 

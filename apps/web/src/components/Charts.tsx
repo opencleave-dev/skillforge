@@ -40,10 +40,10 @@ export interface RadarPoint {
   value: number;
 }
 
-export function RadarMetricsChart({ data, size = 268 }: { data: RadarPoint[]; size?: number }) {
+export function RadarMetricsChart({ data, size = 296 }: { data: RadarPoint[]; size?: number }) {
   const cx = size / 2;
   const cy = size / 2;
-  const radius = size * 0.28;
+  const radius = size * 0.23;
   const count = data.length;
 
   const pointAt = (idx: number, pct: number) => {
@@ -117,7 +117,7 @@ export function RadarMetricsChart({ data, size = 268 }: { data: RadarPoint[]; si
 
       {data.map((d, i) => {
         const p = pointAt(i, Math.max(4, Math.min(100, d.value)));
-        const labelPos = pointAt(i, 130);
+        const labelPos = pointAt(i, 138);
         return (
           <g key={d.label}>
             <circle cx={p.x} cy={p.y} r={3.5} fill="#fbbf24" />
@@ -182,7 +182,7 @@ export function EvaluationTrendChart({ points }: { points: EvaluationTrendPoint[
       aria-label="Evaluation score trend chart"
       className="w-full h-36 overflow-visible"
     >
-      {[50, 75, 100].map((val) => {
+      {[0, 50, 75, 100].map((val) => {
         const y = padY + innerH - (val / 100) * innerH;
         return (
           <g key={val}>
@@ -211,26 +211,42 @@ export function EvaluationTrendChart({ points }: { points: EvaluationTrendPoint[
       })}
       {points.length > 1 && (
         <>
-          <path d={safetyPath} fill="none" stroke="#06b6d4" strokeWidth={1.6} strokeOpacity={0.8} />
           <path d={compositePath} fill="none" stroke="#f59e0b" strokeWidth={2.2} />
+          <path
+            d={safetyPath}
+            fill="none"
+            stroke="#06b6d4"
+            strokeWidth={1.8}
+            strokeDasharray="5 3"
+            strokeOpacity={0.95}
+          />
         </>
       )}
       {points.map((p, i) => {
-        const c = coord(i, p.compositeScore);
+        const comp = coord(i, p.compositeScore);
+        const safe = coord(i, p.safety);
+        const step = points.length > 6 ? Math.ceil(points.length / 5) : 1;
+        const showLabel = i === 0 || i === points.length - 1 || i % step === 0;
         return (
           <g key={p.evaluationId}>
-            <circle cx={c.x} cy={c.y} r={3.8} fill="#f59e0b" />
-            <text
-              x={c.x}
-              y={height - 2}
-              textAnchor="middle"
-              fontSize="9"
-              fill="currentColor"
-              opacity={0.75}
-              className="font-mono"
-            >
-              v{p.skillVersion} ({Math.round(p.compositeScore)})
-            </text>
+            <title>
+              {`v${p.skillVersion} (${p.benchmarkId}): composite=${p.compositeScore}, safety=${p.safety}, adapter=${p.adapterMode}`}
+            </title>
+            <circle cx={safe.x} cy={safe.y} r={5} fill="none" stroke="#06b6d4" strokeWidth={1.4} />
+            <circle cx={comp.x} cy={comp.y} r={3.2} fill="#f59e0b" />
+            {showLabel && (
+              <text
+                x={comp.x}
+                y={height - 2}
+                textAnchor="middle"
+                fontSize="9"
+                fill="currentColor"
+                opacity={0.75}
+                className="font-mono"
+              >
+                v{p.skillVersion} ({Math.round(p.compositeScore)})
+              </text>
+            )}
           </g>
         );
       })}

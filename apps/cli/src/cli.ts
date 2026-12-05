@@ -5,6 +5,7 @@ import {
   SEEDED_DEMO_SKILLS,
   analyzeRepositoryFiles,
   buildDependencyGraph,
+  describeModelAdapters,
   detectFormatFromPath,
   diffSkillPackages,
   exportSkillForTarget,
@@ -524,21 +525,30 @@ export function createCliProgram(
   program
     .command("doctor")
     .description(
-      "Check host environment, sandbox container runtime, and static-only safety posture",
+      "Check host environment, sandbox container runtime, storage backend, and adapter configuration",
     )
     .option("--json", "Emit JSON diagnostics", false)
     .action(async (opts: { json: boolean }) => {
       const sandbox = await detectContainerRuntime();
+      const dbUrl = process.env.DATABASE_URL?.trim() ?? "";
+      const storeDriver = /^postgres(ql)?:\/\//i.test(dbUrl) ? "postgres" : "sqlite";
+      const adapters = describeModelAdapters(process.env);
       const diagnostics = {
         nodeVersion: process.version,
         platform: process.platform,
+        storeDriver,
         sandbox,
+        modelAdapters: adapters,
       };
       if (opts.json) {
         out(JSON.stringify(diagnostics, null, 2));
       } else {
-        out(`Node:    ${diagnostics.nodeVersion} (${diagnostics.platform})`);
-        out(`Sandbox: ${sandbox.mode} (${sandbox.reason})`);
+        out(`Node:     ${diagnostics.nodeVersion} (${diagnostics.platform})`);
+        out(`Store:    ${storeDriver}`);
+        out(`Sandbox:  ${sandbox.mode} (${sandbox.reason})`);
+        out(
+          `Adapters: ${adapters.map((a) => `${a.id}=${a.configured ? "configured" : "off"}`).join(", ")}`,
+        );
       }
     });
 

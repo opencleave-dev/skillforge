@@ -116,6 +116,7 @@ async function main() {
 
     // 2. Import & Analyze sample-repo fixture
     await page.getByRole("button", { name: /Import & Analyze/i }).click();
+    await page.getByLabel("Expected Ed25519 public key PEM").waitFor({ state: "visible" });
     await page.getByRole("button", { name: /Analyze Bundled Sample Repo/i }).click();
     await page.getByText(/Static Analysis: sample-repo/i).waitFor({ state: "visible" });
     await page.getByText("executionPerformed=false").waitFor({ state: "visible" });
@@ -141,6 +142,7 @@ async function main() {
     await page.getByRole("button", { name: /Pack & Export/i }).click();
     await page.getByRole("button", { name: /Generate Dev Ed25519 Key/i }).click();
     await page.getByText(/Ed25519 Dev Key:/i).waitFor({ state: "visible" });
+    await page.getByRole("button", { name: "Copy Public Key" }).waitFor({ state: "visible" });
     await page.getByRole("button", { name: /Build \.skillpack\.zip/i }).click();
     await page.getByRole("button", { name: /Re-Import & Verify/i }).click();
     await page

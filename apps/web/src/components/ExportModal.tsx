@@ -44,6 +44,7 @@ export function ExportModal({ skill, onClose }: { skill: SkillPackage; onClose: 
   const [verifyResult, setVerifyResult] = useState<VerifyPackageResult | null>(null);
   const [lockfile, setLockfile] = useState<SkillLockfile | null>(null);
   const [copied, setCopied] = useState(false);
+  const [copiedPubKey, setCopiedPubKey] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -269,14 +270,28 @@ export function ExportModal({ skill, onClose }: { skill: SkillPackage; onClose: 
                     (ephemeral demo key — not persisted)
                   </span>
                 </div>
-                <label className="flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={signEnabled}
-                    onChange={(e) => setSignEnabled(e.target.checked)}
-                  />
-                  <span>Sign archive on pack</span>
-                </label>
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await navigator.clipboard.writeText(devKeyPair.publicKeyPem);
+                      setCopiedPubKey(true);
+                      setTimeout(() => setCopiedPubKey(false), 1800);
+                    }}
+                    className="px-2 py-1 rounded sf-panel hover:border-cyan-500/50 text-[11px] flex items-center gap-1"
+                  >
+                    <Copy className="w-3 h-3" />
+                    {copiedPubKey ? "Key Copied" : "Copy Public Key"}
+                  </button>
+                  <label className="flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={signEnabled}
+                      onChange={(e) => setSignEnabled(e.target.checked)}
+                    />
+                    <span>Sign archive on pack</span>
+                  </label>
+                </div>
               </div>
             )}
 

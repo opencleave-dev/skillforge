@@ -41,6 +41,7 @@ export function ImportView({
 }) {
   const [githubUrl, setGithubUrl] = useState("");
   const [localDir, setLocalDir] = useState("fixtures/sample-repo");
+  const [expectedPublicKeyPem, setExpectedPublicKeyPem] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -142,6 +143,7 @@ export function ImportView({
         const res = await api.importArchive({
           filename: file.name,
           contentBase64,
+          expectedPublicKeyPem: expectedPublicKeyPem.trim() || undefined,
         });
         if (res.kind === "skill-package") {
           setVerifyResult(res.verifyResult);
@@ -290,6 +292,14 @@ export function ImportView({
               className="hidden"
             />
           </label>
+          <textarea
+            rows={2}
+            value={expectedPublicKeyPem}
+            onChange={(e) => setExpectedPublicKeyPem(e.target.value)}
+            placeholder="Optional trusted Ed25519 SPKI PEM (-----BEGIN PUBLIC KEY-----)"
+            aria-label="Expected Ed25519 public key PEM"
+            className="w-full sf-inset rounded-lg p-2 text-[11px] font-mono focus:outline-none focus:border-amber-500"
+          />
         </div>
       </div>
 
@@ -347,9 +357,11 @@ export function ImportView({
             </div>
           </div>
 
-          {verifyResult.checksumErrors.length > 0 && (
-            <div className="rounded-lg bg-rose-500/10 border border-rose-500/40 p-3 text-xs text-rose-300">
-              {verifyResult.checksumErrors.join("; ")}
+          {(verifyResult.checksumErrors.length > 0 || verifyResult.signatureErrors.length > 0) && (
+            <div className="rounded-lg bg-rose-500/10 border border-rose-500/40 p-3 text-xs text-rose-300 space-y-1">
+              {[...verifyResult.checksumErrors, ...verifyResult.signatureErrors].map((msg, idx) => (
+                <div key={idx}>{msg}</div>
+              ))}
             </div>
           )}
         </div>

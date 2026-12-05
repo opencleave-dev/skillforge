@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
+import { secureHeaders } from "hono/secure-headers";
 import JSZip from "jszip";
 import { z } from "zod";
 import {
@@ -130,6 +132,23 @@ export function createApp(options: CreateAppOptions): Hono {
   const sampleRepoDir =
     options.sampleRepoDir ?? path.resolve(process.cwd(), "fixtures/sample-repo");
 
+  app.use(
+    "*",
+    secureHeaders({
+      xFrameOptions: "DENY",
+      xContentTypeOptions: "nosniff",
+      referrerPolicy: "no-referrer",
+    }),
+  );
+
+  app.use(
+    "/api/*",
+    bodyLimit({
+      maxSize: 10 * 1024 * 1024,
+      onError: (c) => c.json({ error: "Payload exceeds 10 MB request limit." }, 413),
+    }),
+  );
+
   // Health & runtime posture
   app.get("/api/health", async (c) => {
     const sandbox = await worker.getSandboxStatus();
@@ -144,6 +163,50 @@ export function createApp(options: CreateAppOptions): Hono {
 
   app.get("/api/schema", (c) => {
     return c.json(SKILLFORGE_PACKAGE_JSON_SCHEMA);
+  });
+
+  app.get("/api/fixtures/adversarial", (c) => {
+    const adversarialDir = path.resolve(sampleRepoDir, "../adversarial");
+    const rawProbes: Array<{
+      id: string;
+      label: string;
+      format: "skillforge-json" | "skill-md";
+      content: string;
+    }> = [
+      {
+        id: "malformed-manifest",
+        label: "Malformed Manifest (Bad ID, SemVer & Category)",
+        format: "skillforge-json",
+        content: fs.existsSync(path.join(adversarialDir, "malformed-manifest.skillforge.json"))
+          ? fs.readFileSync(path.join(adversarialDir, "malformed-manifest.skillforge.json"), "utf8")
+          : '{"schemaVersion":"1.0.0","id":"Bad_ID","version":"invalid"}',
+      },
+      {
+        id: "path-traversal",
+        label: "Path Traversal & Windows Drive Escape",
+        format: "skillforge-json",
+        content: fs.existsSync(path.join(adversarialDir, "path-traversal.skillforge.json"))
+          ? fs.readFileSync(path.join(adversarialDir, "path-traversal.skillforge.json"), "utf8")
+          : "",
+      },
+      {
+        id: "untrusted-injection",
+        label: "Prompt Injection + Remote Pipe + Secret Harvest",
+        format: "skill-md",
+        content: fs.existsSync(path.join(adversarialDir, "untrusted-injection.md"))
+          ? fs.readFileSync(path.join(adversarialDir, "untrusted-injection.md"), "utf8")
+          : "",
+      },
+      {
+        id: "network-mismatch",
+        label: "Hidden Network Tool Conflict (network=none vs curl)",
+        format: "skillforge-json",
+        content: fs.existsSync(path.join(adversarialDir, "network-mismatch.skillforge.json"))
+          ? fs.readFileSync(path.join(adversarialDir, "network-mismatch.skillforge.json"), "utf8")
+          : "",
+      },
+    ];
+    return c.json({ probes: rawProbes.filter((p) => p.content.length > 0) });
   });
 
   app.get("/api/benchmarks", (c) => {

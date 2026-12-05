@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   RUNTIME_TARGETS,
   SKILL_CATEGORIES,
@@ -97,6 +97,15 @@ export function MarketplaceView({
         .filter((x): x is SkillCatalogRecord => Boolean(x)),
     [compareIds, skills],
   );
+
+  useEffect(() => {
+    if (!showCompare) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") setShowCompare(false);
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showCompare]);
 
   function toggleCompare(id: string) {
     setCompareIds((prev) => {

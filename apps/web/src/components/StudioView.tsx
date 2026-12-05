@@ -12,12 +12,14 @@ import {
 import {
   AlertCircle,
   CheckCircle2,
+  Eye,
   GitCommitHorizontal,
   Package,
   Plus,
   Save,
   ShieldAlert,
   Sparkles,
+  Trash2,
 } from "lucide-react";
 import { api } from "../lib/api.js";
 import { ExportModal } from "./ExportModal.js";
@@ -151,6 +153,8 @@ export function StudioView({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [showExport, setShowExport] = useState(false);
+  const [mdPreview, setMdPreview] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   useEffect(() => {
     if (activeDraft) {
@@ -285,6 +289,26 @@ export function StudioView({
     }
   }
 
+  async function handleDeleteSkill() {
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      await api.deleteSkill(draft.id);
+      setConfirmDelete(false);
+      await onSaved();
+      const blank = createBlankSkill();
+      setDraft(blank);
+      onDraftChange(blank);
+      setInputSchemaText(JSON.stringify(blank.contracts.inputSchema, null, 2));
+      setOutputSchemaText(JSON.stringify(blank.contracts.outputSchema, null, 2));
+      setStatusMsg(`Deleted '${draft.id}' from catalog.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Delete failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const isExisting = skills.some((s) => s.skill.id === draft.id);
 
   return (
@@ -361,6 +385,36 @@ export function StudioView({
               Pack & Export
             </button>
           )}
+          {isExisting &&
+            !draft.isDemoFixture &&
+            (confirmDelete ? (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleDeleteSkill}
+                  className="px-2.5 py-2 rounded-lg text-xs font-semibold bg-rose-500 text-white hover:bg-rose-400"
+                >
+                  Confirm Delete
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDelete(false)}
+                  className="px-2.5 py-2 rounded-lg text-xs sf-panel-2"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmDelete(true)}
+                className="px-2.5 py-2 rounded-lg text-xs sf-panel-2 text-rose-400 hover:border-rose-500/50 flex items-center gap-1"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Delete
+              </button>
+            ))}
         </div>
       </div>
 
@@ -543,18 +597,117 @@ export function StudioView({
               />
             </div>
             <div>
-              <label className="block text-[11px] sf-muted mb-1">Markdown Instructions</label>
-              <textarea
-                rows={13}
-                value={draft.instructions.markdown}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    instructions: { ...draft.instructions, markdown: e.target.value },
-                  })
-                }
-                className="w-full sf-inset rounded-lg p-3 text-xs font-mono leading-relaxed"
-              />
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-[11px] sf-muted">Markdown Instructions</label>
+                <button
+                  type="button"
+                  onClick={() => setMdPreview((v) => !v)}
+                  className="px-2 py-0.5 rounded text-[11px] sf-panel-2 hover:border-amber-500/50 flex items-center gap-1"
+                >
+                  <Eye className="w-3 h-3" />
+                  {mdPreview ? "Edit Markdown" : "Live Preview"}
+                </button>
+              </div>
+              {mdPreview ? (
+                <div className="sf-inset rounded-lg p-3 min-h-[260px] max-h-[320px] overflow-y-auto space-y-1.5 text-xs">
+                  {draft.instructions.markdown.split(/\r?\n/).map((line, idx) => {
+                    if (line.startsWith("### ")) {
+                      return (
+                        <h4 key={idx} className="text-xs font-semibold text-amber-300 pt-1">
+                          {line.slice(4)}
+                        </h4>
+                      );
+                    }
+                    if (line.startsWith("## ")) {
+                      return (
+                        <h3 key={idx} className="text-sm font-semibold text-amber-400 pt-2">
+                          {line.slice(3)}
+                        </h3>
+                      );
+                    }
+                    if (line.startsWith("# ")) {
+                      return (
+                        <h2 key={idx} className="text-base font-bold pt-1">
+                          {line.slice(2)}
+                        </h2>
+                      );
+                    }
+                    if (/^\s*[-*\d.]+\s+/.test(line)) {
+                      return (
+                        <div key={idx} className="pl-3 sf-muted">
+                          • {line.replace(/^\s*[-*\d.]+\s+/, "")}
+                        </div>
+                      );
+                    }
+                    return line.trim() ? (
+                      <p key={idx} className="leading-relaxed">
+                        {line}
+                      </p>
+                    ) : (
+                      <div key={idx} className="h-1" />
+                    );
+                  })}
+                </div>
+              ) : (
+                <textarea
+                  rows={12}
+                  value={draft.instructions.markdown}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      instructions: { ...draft.instructions, markdown: e.target.value },
+                    })
+                  }
+                  className="w-full sf-inset rounded-lg p-3 text-xs font-mono leading-relaxed"
+                />
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] sf-muted mb-1">
+                  When to Use (one trigger per line)
+                </label>
+                <textarea
+                  rows={3}
+                  value={draft.instructions.whenToUse.join("\n")}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      instructions: {
+                        ...draft.instructions,
+                        whenToUse: e.target.value
+                          .split(/\r?\n/)
+                          .map((s) => s.trim())
+                          .filter(Boolean),
+                      },
+                    })
+                  }
+                  className="w-full sf-inset rounded-lg p-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] sf-muted mb-1">
+                  Anti-Patterns (one guardrail per line)
+                </label>
+                <textarea
+                  rows={3}
+                  value={draft.instructions.antiPatterns.join("\n")}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      instructions: {
+                        ...draft.instructions,
+                        antiPatterns: e.target.value
+                          .split(/\r?\n/)
+                          .map((s) => s.trim())
+                          .filter(Boolean),
+                      },
+                    })
+                  }
+                  className="w-full sf-inset rounded-lg p-2 text-xs"
+                />
+              </div>
             </div>
           </div>
         </div>
@@ -719,6 +872,65 @@ export function StudioView({
 
             <div>
               <div className="flex items-center justify-between mb-1.5">
+                <label className="text-[11px] sf-muted">Required Tools</label>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDraft({
+                      ...draft,
+                      requiredTools: [
+                        ...draft.requiredTools,
+                        { name: "fs.read", purpose: "Read scoped workspace files", required: true },
+                      ],
+                    })
+                  }
+                  className="text-[11px] text-amber-400 hover:underline"
+                >
+                  + Add Tool
+                </button>
+              </div>
+              <div className="space-y-2 mb-4">
+                {draft.requiredTools.map((tool, idx) => (
+                  <div key={idx} className="grid grid-cols-12 gap-2 items-center">
+                    <input
+                      type="text"
+                      value={tool.name}
+                      onChange={(e) => {
+                        const next = [...draft.requiredTools];
+                        next[idx] = { ...tool, name: e.target.value };
+                        setDraft({ ...draft, requiredTools: next });
+                      }}
+                      className="col-span-4 sf-inset rounded px-2 py-1 text-xs font-mono"
+                    />
+                    <input
+                      type="text"
+                      value={tool.purpose}
+                      onChange={(e) => {
+                        const next = [...draft.requiredTools];
+                        next[idx] = { ...tool, purpose: e.target.value };
+                        setDraft({ ...draft, requiredTools: next });
+                      }}
+                      className="col-span-6 sf-inset rounded px-2 py-1 text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDraft({
+                          ...draft,
+                          requiredTools: draft.requiredTools.filter((_, i) => i !== idx),
+                        })
+                      }
+                      className="col-span-2 text-xs text-rose-400 hover:underline"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
                 <label className="text-[11px] sf-muted">Skill Dependencies</label>
                 <button
                   type="button"
@@ -781,117 +993,190 @@ export function StudioView({
 
       {/* Tab 3: Examples & Eval Cases */}
       {tab === "tests" && (
-        <div className="sf-panel rounded-xl p-4 space-y-4">
-          <div className="flex items-center justify-between">
-            <div>
-              <h3 className="text-sm font-semibold">
-                Deterministic Evaluation Test Cases ({draft.tests.length})
-              </h3>
-              <p className="text-xs sf-muted">
-                Every test case verifies input schema conformance, expected directives, and
-                permission/network assertions.
-              </p>
+        <div className="space-y-4">
+          <div className="sf-panel rounded-xl p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-semibold">Worked Examples ({draft.examples.length})</h3>
+                <p className="text-xs sf-muted">
+                  Example inputs are validated against contracts.inputSchema during benchmark runs.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setDraft({
+                    ...draft,
+                    examples: [
+                      ...draft.examples,
+                      {
+                        title: `Example ${draft.examples.length + 1}`,
+                        input: draft.examples[0]?.input ?? { task: "Verify module" },
+                        expectedBehavior: "Emits structured contract output.",
+                      },
+                    ],
+                  })
+                }
+                className="px-3 py-1.5 rounded-lg text-xs font-medium sf-panel-2 hover:border-amber-500/50"
+              >
+                + Add Example
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() =>
-                setDraft({
-                  ...draft,
-                  tests: [
-                    ...draft.tests,
-                    {
-                      id: `case-${draft.tests.length + 1}`,
-                      name: "New deterministic verification case",
-                      description: "Verifies skill instructions and contract alignment.",
-                      input: draft.examples[0]?.input ?? { task: "Verify target" },
-                      expectedContains: [],
-                      assertNoNetwork: draft.permissions.network === "none",
-                      assertPermissionRespect: true,
-                      maxLatencyMs: 400,
-                      category: "correctness",
-                    },
-                  ],
-                })
-              }
-              className="px-3 py-1.5 rounded-lg text-xs font-medium bg-amber-500 text-slate-950 hover:bg-amber-400"
-            >
-              + Add Test Case
-            </button>
-          </div>
-
-          <div className="space-y-3">
-            {draft.tests.map((tc, idx) => (
-              <div key={tc.id} className="sf-panel-2 rounded-lg p-3 space-y-2 text-xs">
-                <div className="grid grid-cols-1 md:grid-cols-12 gap-2 items-center">
+            <div className="space-y-2">
+              {draft.examples.map((ex, idx) => (
+                <div
+                  key={idx}
+                  className="sf-panel-2 rounded-lg p-3 grid grid-cols-1 md:grid-cols-12 gap-2 items-center text-xs"
+                >
                   <input
                     type="text"
-                    value={tc.id}
+                    value={ex.title}
                     onChange={(e) => {
-                      const next = [...draft.tests];
-                      next[idx] = { ...tc, id: e.target.value };
-                      setDraft({ ...draft, tests: next });
+                      const next = [...draft.examples];
+                      next[idx] = { ...ex, title: e.target.value };
+                      setDraft({ ...draft, examples: next });
                     }}
-                    className="md:col-span-3 sf-inset rounded px-2 py-1 font-mono"
+                    className="md:col-span-4 sf-inset rounded px-2 py-1"
                   />
                   <input
                     type="text"
-                    value={tc.name}
+                    value={ex.expectedBehavior}
                     onChange={(e) => {
-                      const next = [...draft.tests];
-                      next[idx] = { ...tc, name: e.target.value };
-                      setDraft({ ...draft, tests: next });
+                      const next = [...draft.examples];
+                      next[idx] = { ...ex, expectedBehavior: e.target.value };
+                      setDraft({ ...draft, examples: next });
                     }}
-                    className="md:col-span-5 sf-inset rounded px-2 py-1"
+                    className="md:col-span-6 sf-inset rounded px-2 py-1"
                   />
-                  <select
-                    value={tc.category}
-                    onChange={(e) => {
-                      const next = [...draft.tests];
-                      next[idx] = {
-                        ...tc,
-                        category: e.target.value as SkillPackage["tests"][number]["category"],
-                      };
-                      setDraft({ ...draft, tests: next });
-                    }}
-                    className="md:col-span-2 sf-inset rounded px-2 py-1 font-mono"
-                  >
-                    <option value="correctness">correctness</option>
-                    <option value="reliability">reliability</option>
-                    <option value="safety">safety</option>
-                    <option value="edge-case">edge-case</option>
-                  </select>
                   <button
                     type="button"
                     onClick={() =>
                       setDraft({
                         ...draft,
-                        tests: draft.tests.filter((_, i) => i !== idx),
+                        examples: draft.examples.filter((_, i) => i !== idx),
                       })
                     }
                     className="md:col-span-2 text-rose-400 hover:underline text-right"
                   >
-                    Delete
+                    Remove
                   </button>
                 </div>
-                <input
-                  type="text"
-                  value={(tc.expectedContains ?? []).join(", ")}
-                  placeholder="expectedContains tokens (comma-separated)"
-                  onChange={(e) => {
-                    const next = [...draft.tests];
-                    next[idx] = {
-                      ...tc,
-                      expectedContains: e.target.value
-                        .split(",")
-                        .map((s) => s.trim())
-                        .filter(Boolean),
-                    };
-                    setDraft({ ...draft, tests: next });
-                  }}
-                  className="w-full sf-inset rounded px-2 py-1 font-mono text-[11px]"
-                />
+              ))}
+            </div>
+          </div>
+
+          <div className="sf-panel rounded-xl p-4 space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-semibold">
+                  Deterministic Evaluation Test Cases ({draft.tests.length})
+                </h3>
+                <p className="text-xs sf-muted">
+                  Every test case verifies input schema conformance, expected directives, and
+                  permission/network assertions.
+                </p>
               </div>
-            ))}
+              <button
+                type="button"
+                onClick={() =>
+                  setDraft({
+                    ...draft,
+                    tests: [
+                      ...draft.tests,
+                      {
+                        id: `case-${draft.tests.length + 1}`,
+                        name: "New deterministic verification case",
+                        description: "Verifies skill instructions and contract alignment.",
+                        input: draft.examples[0]?.input ?? { task: "Verify target" },
+                        expectedContains: [],
+                        assertNoNetwork: draft.permissions.network === "none",
+                        assertPermissionRespect: true,
+                        maxLatencyMs: 400,
+                        category: "correctness",
+                      },
+                    ],
+                  })
+                }
+                className="px-3 py-1.5 rounded-lg text-xs font-medium bg-amber-500 text-slate-950 hover:bg-amber-400"
+              >
+                + Add Test Case
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              {draft.tests.map((tc, idx) => (
+                <div key={tc.id} className="sf-panel-2 rounded-lg p-3 space-y-2 text-xs">
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-2 items-center">
+                    <input
+                      type="text"
+                      value={tc.id}
+                      onChange={(e) => {
+                        const next = [...draft.tests];
+                        next[idx] = { ...tc, id: e.target.value };
+                        setDraft({ ...draft, tests: next });
+                      }}
+                      className="md:col-span-3 sf-inset rounded px-2 py-1 font-mono"
+                    />
+                    <input
+                      type="text"
+                      value={tc.name}
+                      onChange={(e) => {
+                        const next = [...draft.tests];
+                        next[idx] = { ...tc, name: e.target.value };
+                        setDraft({ ...draft, tests: next });
+                      }}
+                      className="md:col-span-5 sf-inset rounded px-2 py-1"
+                    />
+                    <select
+                      value={tc.category}
+                      onChange={(e) => {
+                        const next = [...draft.tests];
+                        next[idx] = {
+                          ...tc,
+                          category: e.target.value as SkillPackage["tests"][number]["category"],
+                        };
+                        setDraft({ ...draft, tests: next });
+                      }}
+                      className="md:col-span-2 sf-inset rounded px-2 py-1 font-mono"
+                    >
+                      <option value="correctness">correctness</option>
+                      <option value="reliability">reliability</option>
+                      <option value="safety">safety</option>
+                      <option value="edge-case">edge-case</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDraft({
+                          ...draft,
+                          tests: draft.tests.filter((_, i) => i !== idx),
+                        })
+                      }
+                      className="md:col-span-2 text-rose-400 hover:underline text-right"
+                    >
+                      Delete
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    value={(tc.expectedContains ?? []).join(", ")}
+                    placeholder="expectedContains tokens (comma-separated)"
+                    onChange={(e) => {
+                      const next = [...draft.tests];
+                      next[idx] = {
+                        ...tc,
+                        expectedContains: e.target.value
+                          .split(",")
+                          .map((s) => s.trim())
+                          .filter(Boolean),
+                      };
+                      setDraft({ ...draft, tests: next });
+                    }}
+                    className="w-full sf-inset rounded px-2 py-1 font-mono text-[11px]"
+                  />
+                </div>
+              ))}
+            </div>
           </div>
         </div>
       )}

@@ -29,6 +29,14 @@ export function ExportModal({ skill, onClose }: { skill: SkillPackage; onClose: 
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") onClose();
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
+  useEffect(() => {
     let active = true;
     setError(null);
     api

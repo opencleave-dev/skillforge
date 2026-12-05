@@ -6,6 +6,7 @@ import {
   analyzeRepositoryFiles,
   buildDependencyGraph,
   detectFormatFromPath,
+  diffSkillPackages,
   exportSkillForTarget,
   packSkillPackage,
   parseAgentsOrClaudeMarkdown,
@@ -324,16 +325,35 @@ export function createCliProgram(
     });
 
   program
-    .command("graph [dir]")
+    .command("graph [target]")
     .description("Analyze dependency cycles, version conflicts, and transitive permissions")
     .option("--json", "Emit JSON graph report", false)
-    .action((dir: string | undefined, opts: { json: boolean }) => {
+    .action((target: string | undefined, opts: { json: boolean }) => {
       let skills: SkillPackage[] = [...SEEDED_DEMO_SKILLS];
-      if (dir) {
-        const resolved = path.resolve(dir);
-        const raw = fs.readFileSync(resolved, "utf8");
-        const parsed = JSON.parse(raw) as SkillPackage | SkillPackage[];
-        skills = Array.isArray(parsed) ? parsed : [parsed];
+      if (target) {
+        const resolved = path.resolve(target);
+        const stat = fs.statSync(resolved);
+        if (stat.isDirectory()) {
+          const collected: SkillPackage[] = [];
+          for (const entry of fs.readdirSync(resolved).sort()) {
+            const full = path.join(resolved, entry);
+            if (!fs.statSync(full).isFile()) continue;
+            if (entry.endsWith(".json")) {
+              const parsed = JSON.parse(fs.readFileSync(full, "utf8")) as
+                SkillPackage | SkillPackage[];
+              collected.push(...(Array.isArray(parsed) ? parsed : [parsed]));
+            } else if (entry === "SKILL.md") {
+              collected.push(
+                parseSkillMarkdown(fs.readFileSync(full, "utf8"), { sourcePath: entry }),
+              );
+            }
+          }
+          skills = collected;
+        } else {
+          const raw = fs.readFileSync(resolved, "utf8");
+          const parsed = JSON.parse(raw) as SkillPackage | SkillPackage[];
+          skills = Array.isArray(parsed) ? parsed : [parsed];
+        }
       }
       const graph = buildDependencyGraph(skills);
       if (opts.json) {
@@ -351,6 +371,32 @@ export function createCliProgram(
       }
       if (!graph.healthy) {
         process.exitCode = 1;
+      }
+    });
+
+  program
+    .command("diff <fromTarget> <toTarget>")
+    .description("Compare metadata and markdown instructions between two skill manifests or files")
+    .option("--json", "Emit JSON diff report", false)
+    .action(async (fromTarget: string, toTarget: string, opts: { json: boolean }) => {
+      const fromLoaded = await loadSkillFromTarget(fromTarget);
+      const toLoaded = await loadSkillFromTarget(toTarget);
+      const diff = diffSkillPackages(fromLoaded.skill, toLoaded.skill);
+      if (opts.json) {
+        out(JSON.stringify(diff, null, 2));
+        return;
+      }
+      out(
+        `Diff ${fromLoaded.skill.id}@${diff.fromVersion} -> ${toLoaded.skill.id}@${diff.toVersion}`,
+      );
+      out(`Metadata changes (${diff.metadataChanges.length}):`);
+      for (const ch of diff.metadataChanges) {
+        out(`  ~ ${ch.field}: ${ch.before} -> ${ch.after}`);
+      }
+      out("Instruction diff:");
+      for (const line of diff.instructionDiff) {
+        const prefix = line.type === "added" ? "+ " : line.type === "removed" ? "- " : "  ";
+        out(`${prefix}${line.line}`);
       }
     });
 

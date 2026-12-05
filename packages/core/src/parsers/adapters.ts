@@ -237,6 +237,30 @@ export function parseSkillMarkdown(
       ? frontmatter.version
       : "1.0.0";
 
+  const dependencies: SkillPackage["dependencies"] = [];
+  if (Array.isArray(frontmatter?.dependencies)) {
+    for (const dep of frontmatter.dependencies) {
+      if (typeof dep === "string") {
+        const [rawId, rawRange] = dep.split("@");
+        if (rawId) {
+          dependencies.push({
+            skillId: slugify(rawId),
+            versionRange: rawRange?.trim() || "^1.0.0",
+          });
+        }
+      } else if (dep && typeof dep === "object" && !Array.isArray(dep)) {
+        const obj = dep as Record<string, unknown>;
+        if (typeof obj.skillId === "string" && typeof obj.versionRange === "string") {
+          dependencies.push({
+            skillId: slugify(obj.skillId),
+            versionRange: obj.versionRange,
+            optional: Boolean(obj.optional),
+          });
+        }
+      }
+    }
+  }
+
   const safeBody =
     body.length >= 20
       ? body
@@ -309,7 +333,7 @@ export function parseSkillMarkdown(
       },
     },
     requiredTools,
-    dependencies: [],
+    dependencies,
     permissions,
     files: [
       {

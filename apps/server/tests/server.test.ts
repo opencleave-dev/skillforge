@@ -28,12 +28,19 @@ describe("@skillforge/server full API & acceptance flow", () => {
     // 1. Health & Schema
     const healthRes = await app.request("/api/health");
     expect(healthRes.status).toBe(200);
+    expect(healthRes.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(healthRes.headers.get("x-frame-options")).toBe("DENY");
     const health = (await healthRes.json()) as {
       ok: boolean;
       sandbox: { mode: string };
     };
     expect(health.ok).toBe(true);
     expect(["static-only", "container-isolated"]).toContain(health.sandbox.mode);
+
+    const probesRes = await app.request("/api/fixtures/adversarial");
+    expect(probesRes.status).toBe(200);
+    const probesJson = (await probesRes.json()) as { probes: Array<{ id: string }> };
+    expect(probesJson.probes.length).toBeGreaterThanOrEqual(4);
 
     const schemaRes = await app.request("/api/schema");
     expect(schemaRes.status).toBe(200);

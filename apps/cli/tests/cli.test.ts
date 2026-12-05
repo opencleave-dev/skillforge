@@ -41,6 +41,7 @@ describe("@skillforge/cli commands", () => {
     expect(helpRes.stdout).toContain("test");
     expect(helpRes.stdout).toContain("pack");
     expect(helpRes.stdout).toContain("export");
+    expect(helpRes.stdout).toContain("diff");
 
     const docRes = await runCli(["doctor", "--json"]);
     expect(docRes.exitCode).toBe(0);
@@ -111,6 +112,25 @@ describe("@skillforge/cli commands", () => {
       ]);
       expect(exportRes.exitCode).toBe(0);
       expect(fs.existsSync(path.join(tmpDir, "pr-review-gatekeeper.mdc"))).toBe(true);
+
+      const diffRes = await runCli([
+        "diff",
+        "pr-review-gatekeeper",
+        "fixtures/sample-repo/SKILL.md",
+        "--json",
+      ]);
+      expect(diffRes.exitCode).toBe(0);
+      const diffJson = JSON.parse(diffRes.stdout) as { metadataChanges: unknown[] };
+      expect(diffJson.metadataChanges.length).toBeGreaterThan(0);
+
+      const graphRes = await runCli([
+        "graph",
+        "fixtures/adversarial/dependency-cycle.json",
+        "--json",
+      ]);
+      expect(graphRes.exitCode).toBe(1);
+      const graphJson = JSON.parse(graphRes.stdout) as { cycles: string[][] };
+      expect(graphJson.cycles.length).toBe(1);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

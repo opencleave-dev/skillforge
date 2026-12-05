@@ -10,6 +10,7 @@ import {
   analyzeRepositoryFiles,
   buildContainerRunPlan,
   buildDependencyGraph,
+  describeModelAdapters,
   diffSkillPackages,
   evaluateSkillPackage,
   exportSkillForTarget,
@@ -245,5 +246,18 @@ describe("@skillforge/core analyzer, packager, evaluator & sandbox", () => {
     expect(plan.args).toContain("--read-only");
     expect(plan.args).toContain("--cap-drop=ALL");
     expect(plan.args).toContain("--security-opt=no-new-privileges:true");
+
+    // Env-gated model adapter verification & SKILL.md dependency parsing
+    const defaultAdapters = describeModelAdapters({});
+    expect(defaultAdapters.find((a) => a.mode === "deterministic-builtin")?.configured).toBe(true);
+    expect(
+      defaultAdapters.filter((a) => a.mode === "llm-configured").every((a) => !a.configured),
+    ).toBe(true);
+
+    const parsedWithDeps = parseSkillMarkdown(
+      "---\nname: Dep Test\nversion: 1.0.0\ndependencies:\n  - secrets-and-ssrf-guard@^2.0.0\n---\n# Dep Test\nValidates skill dependency frontmatter parsing.",
+    );
+    expect(parsedWithDeps.dependencies).toHaveLength(1);
+    expect(parsedWithDeps.dependencies[0]?.skillId).toBe("secrets-and-ssrf-guard");
   });
 });

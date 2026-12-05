@@ -145,6 +145,29 @@ export const api = {
       `/api/evaluations${skillId ? `?skillId=${encodeURIComponent(skillId)}` : ""}`,
     ),
 
+  listAdversarialProbes: () =>
+    requestJson<{
+      probes: Array<{
+        id: string;
+        label: string;
+        format: "skillforge-json" | "skill-md";
+        content: string;
+      }>;
+    }>("/api/fixtures/adversarial"),
+
+  listImports: () =>
+    requestJson<{
+      imports: Array<{
+        id: string;
+        sourceType: string;
+        sourceLabel: string;
+        filesScanned: number;
+        proposedCount: number;
+        createdAt: string;
+        report: RepoAnalysisReport;
+      }>;
+    }>("/api/imports"),
+
   getGraph: () => requestJson<{ graph: DependencyGraphReport }>("/api/graph"),
 
   previewGraph: (skills: SkillPackage[]) =>

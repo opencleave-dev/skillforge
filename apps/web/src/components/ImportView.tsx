@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { RepoAnalysisReport, SkillPackage } from "@skillforge/core";
 import {
   AlertTriangle,
   CheckCircle2,
+  Clock,
   FileCode2,
   FolderGit2,
   FolderOpen,
@@ -46,6 +47,28 @@ export function ImportView({
   const [report, setReport] = useState<RepoAnalysisReport | null>(null);
   const [verifyResult, setVerifyResult] = useState<VerifyPackageResult | null>(null);
   const [savedIds, setSavedIds] = useState<Record<string, boolean>>({});
+  const [history, setHistory] = useState<
+    Array<{
+      id: string;
+      sourceType: string;
+      sourceLabel: string;
+      filesScanned: number;
+      proposedCount: number;
+      createdAt: string;
+      report: RepoAnalysisReport;
+    }>
+  >([]);
+
+  function refreshHistory() {
+    api
+      .listImports()
+      .then((res) => setHistory(res.imports))
+      .catch(() => {});
+  }
+
+  useEffect(() => {
+    refreshHistory();
+  }, []);
 
   async function runSampleImport() {
     setBusy(true);
@@ -58,6 +81,7 @@ export function ImportView({
       setNotice(
         `Statically analyzed ${res.report.filesScanned} files from bundled sample-repo (zero scripts executed).`,
       );
+      refreshHistory();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Sample import failed");
     } finally {
@@ -463,6 +487,36 @@ export function ImportView({
                 </tbody>
               </table>
             </div>
+          </div>
+        </div>
+      )}
+
+      {history.length > 0 && (
+        <div className="sf-panel rounded-xl p-4 space-y-2">
+          <h4 className="text-xs font-semibold flex items-center gap-1.5">
+            <Clock className="w-3.5 h-3.5 text-amber-400" />
+            Recent Static Import Audit History ({history.length})
+          </h4>
+          <div className="space-y-1.5">
+            {history.slice(0, 6).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setReport(item.report);
+                  setVerifyResult(null);
+                }}
+                className="w-full text-left sf-inset rounded-lg px-3 py-2 text-xs font-mono flex flex-wrap items-center justify-between gap-2 hover:border-amber-500/50 transition"
+              >
+                <span>
+                  <span className="text-amber-300">{item.sourceLabel}</span>{" "}
+                  <span className="sf-muted">[{item.sourceType}]</span>
+                </span>
+                <span className="sf-muted">
+                  {item.filesScanned} files • {item.proposedCount} proposed
+                </span>
+              </button>
+            ))}
           </div>
         </div>
       )}

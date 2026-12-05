@@ -189,10 +189,10 @@ export function DependencyGraphView() {
       });
     };
 
-    placeColumn(colA, 150);
-    placeColumn(colB, 470);
+    placeColumn(colA, 180);
+    placeColumn(colB, 490);
     if (showTools) {
-      placeColumn(toolNodes, 810);
+      placeColumn(toolNodes, 825);
     }
 
     return { nodes: visibleNodes, edges: visibleEdges, coords, width, height };
@@ -379,9 +379,11 @@ export function DependencyGraphView() {
                 : edge.edgeType === "skill-dependency"
                   ? "url(#arrow-skill)"
                   : "url(#arrow-tool)";
-              const x1 = fromPt.x + 100;
-              const x2 = toPt.x - 104;
-              const midX = (x1 + x2) / 2;
+              const sameColumn = Math.abs(fromPt.x - toPt.x) < 20;
+              const x1 = sameColumn ? fromPt.x - 100 : fromPt.x + 100;
+              const x2 = sameColumn ? toPt.x - 104 : toPt.x - 104;
+              const midX = sameColumn ? x1 - 75 : (x1 + x2) / 2;
+              const labelX = sameColumn ? Math.max(26, x1 - 48) : midX;
               return (
                 <g key={edge.id}>
                   <path
@@ -395,7 +397,7 @@ export function DependencyGraphView() {
                   />
                   {edge.versionRange && (
                     <text
-                      x={midX}
+                      x={labelX}
                       y={(fromPt.y + toPt.y) / 2 - 5}
                       textAnchor="middle"
                       fontSize="10"
@@ -513,6 +515,59 @@ export function DependencyGraphView() {
           )}
         </aside>
       </div>
+
+      {/* Accessible Node & Transitive Risk Matrix */}
+      {graph && (
+        <div className="sf-panel rounded-xl p-4 space-y-2">
+          <h3 className="text-xs font-semibold">
+            Accessible Dependency & Transitive Risk Matrix ({graph.nodes.length} nodes)
+          </h3>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs font-mono">
+              <thead>
+                <tr className="border-b sf-border sf-muted">
+                  <th className="py-1.5 pr-3">Node</th>
+                  <th className="py-1.5 pr-3">Type</th>
+                  <th className="py-1.5 pr-3">Version</th>
+                  <th className="py-1.5 pr-3">Direct Risk</th>
+                  <th className="py-1.5 pr-3">Effective Risk</th>
+                  <th className="py-1.5">Flags</th>
+                </tr>
+              </thead>
+              <tbody>
+                {graph.nodes.map((n) => {
+                  const flags = [
+                    n.inCycle ? "cycle" : "",
+                    n.missing ? "missing" : "",
+                    n.hasVersionConflict ? "version-conflict" : "",
+                    n.privilegeEscalation ? "transitive-escalation" : "",
+                  ].filter(Boolean);
+                  return (
+                    <tr
+                      key={n.id}
+                      onClick={() => setSelectedNodeId(n.id)}
+                      className="border-b sf-border/40 hover:bg-slate-500/10 cursor-pointer"
+                    >
+                      <td className="py-1.5 pr-3 text-amber-300">{n.label}</td>
+                      <td className="py-1.5 pr-3">{n.nodeType}</td>
+                      <td className="py-1.5 pr-3 sf-muted">{n.version ?? "—"}</td>
+                      <td className="py-1.5 pr-3">{n.directRisk}</td>
+                      <td className="py-1.5 pr-3">{n.effectiveRisk}</td>
+                      <td className="py-1.5">
+                        {flags.length > 0 ? (
+                          <span className="text-rose-400">{flags.join(", ")}</span>
+                        ) : (
+                          <span className="text-emerald-400">ok</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

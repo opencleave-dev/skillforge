@@ -96,6 +96,7 @@ pnpm cli inspect pr-review-gatekeeper
 pnpm cli test pr-review-gatekeeper --benchmark core-skill-quality --seed 42
 pnpm cli pack pr-review-gatekeeper --out ./tmp/pr-review.skillpack.zip
 pnpm cli export pr-review-gatekeeper --target cursor --out ./tmp/exports
+pnpm cli diff pr-review-gatekeeper fixtures/sample-repo/SKILL.md
 pnpm cli import fixtures/sample-repo
 pnpm cli graph fixtures/adversarial/dependency-cycle.json
 ```

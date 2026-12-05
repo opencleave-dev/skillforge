@@ -12,6 +12,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Durable Relational Store (`@skillforge/db`)**: Built on Node's built-in `node:sqlite` (`DatabaseSync`) with migrations, version snapshots, evaluation run history, import audit trail, and 10 seeded demo skills across 8 categories + 2 versioned benchmark suites.
 - **Isolated Worker Boundary (`@skillforge/worker`)**: Separate child-process evaluation runner with timeout enforcement and automatic `static-only` fallback when Docker/Podman is absent.
 - **Typed API Server (`@skillforge/server`)**: Hono REST API with Zod payload validation, SSRF-protected public GitHub importer, local/archive importers, diff endpoint, round-trip package verifier, and production static UI serving.
-- **CLI (`@skillforge/cli`)**: Working `skillforge` CLI with `validate`, `inspect`, `test`, `pack`, `export`, `import`, `graph`, and `doctor` commands.
+- **CLI (`@skillforge/cli`)**: Working `skillforge` CLI with `validate`, `inspect`, `test`, `pack`, `export`, `import`, `graph`, `diff`, and `doctor` commands.
 - **Workbench UI (`@skillforge/web`)**: React 19 + Vite 8 + Tailwind CSS v4 Foundry Graphite console featuring Marketplace + Comparison, Static Importer, Authoring Studio + Diff Viewer, Evaluation Lab + Radar Chart, Interactive Dependency Graph, and Schema/CLI explorer.
 - **Tests & CI**: Unit, adversarial security, SQLite persistence, worker IPC, API round-trip, CLI subprocess, and Playwright browser E2E verification + GitHub Actions CI workflow.

@@ -158,9 +158,11 @@ async function main() {
       fullPage: false,
     });
 
-    // 6. Schema & CLI
+    // 6. Schema & CLI + Interactive Adversarial Probe
     await page.getByRole("button", { name: /Schema & CLI/i }).click();
     await page.getByText("Published Package JSON Schema (v1.0.0)").waitFor({ state: "visible" });
+    await page.getByRole("button", { name: /Probe: path-traversal/i }).click();
+    await page.getByText(/PATH_TRAVERSAL_RISK/i).waitFor({ state: "visible" });
 
     if (pageErrors.length > 0 || consoleErrors.length > 0) {
       throw new Error(

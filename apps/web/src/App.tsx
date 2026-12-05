@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import type {
   ModelAdapterInfo,
   SandboxStatus,
@@ -18,13 +18,28 @@ import {
   Sun,
   Terminal,
 } from "lucide-react";
-import { DependencyGraphView } from "./components/DependencyGraphView.js";
-import { EvalLabView } from "./components/EvalLabView.js";
-import { ImportView } from "./components/ImportView.js";
 import { MarketplaceView } from "./components/MarketplaceView.js";
-import { SchemaCliView } from "./components/SchemaCliView.js";
-import { StudioView } from "./components/StudioView.js";
 import { api } from "./lib/api.js";
+
+const ImportView = lazy(() =>
+  import("./components/ImportView.js").then((m) => ({ default: m.ImportView })),
+);
+const StudioView = lazy(() =>
+  import("./components/StudioView.js").then((m) => ({ default: m.StudioView })),
+);
+const EvalLabView = lazy(() =>
+  import("./components/EvalLabView.js").then((m) => ({ default: m.EvalLabView })),
+);
+const DependencyGraphView = lazy(() =>
+  import("./components/DependencyGraphView.js").then((m) => ({
+    default: m.DependencyGraphView,
+  })),
+);
+const SchemaCliView = lazy(() =>
+  import("./components/SchemaCliView.js").then((m) => ({
+    default: m.SchemaCliView,
+  })),
+);
 
 type ActiveTab = "marketplace" | "import" | "studio" | "eval" | "graph" | "schema";
 
@@ -189,54 +204,62 @@ export function App() {
 
       {/* Main Workbench Content */}
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 py-5">
-        {tab === "marketplace" && (
-          <MarketplaceView
-            skills={skills}
-            loading={loading}
-            searchInputRef={searchInputRef}
-            onOpenStudio={(sk) => {
-              setStudioDraft(sk);
-              setTab("studio");
-            }}
-            onRunEval={(id) => {
-              setEvalSkillId(id);
-              setTab("eval");
-            }}
-          />
-        )}
+        <Suspense
+          fallback={
+            <div className="sf-panel rounded-xl p-8 text-center text-xs sf-muted">
+              Loading workbench module…
+            </div>
+          }
+        >
+          {tab === "marketplace" && (
+            <MarketplaceView
+              skills={skills}
+              loading={loading}
+              searchInputRef={searchInputRef}
+              onOpenStudio={(sk) => {
+                setStudioDraft(sk);
+                setTab("studio");
+              }}
+              onRunEval={(id) => {
+                setEvalSkillId(id);
+                setTab("eval");
+              }}
+            />
+          )}
 
-        {tab === "import" && (
-          <ImportView
-            onSkillSaved={loadAll}
-            onOpenInStudio={(sk) => {
-              setStudioDraft(sk);
-              setTab("studio");
-            }}
-          />
-        )}
+          {tab === "import" && (
+            <ImportView
+              onSkillSaved={loadAll}
+              onOpenInStudio={(sk) => {
+                setStudioDraft(sk);
+                setTab("studio");
+              }}
+            />
+          )}
 
-        {tab === "studio" && (
-          <StudioView
-            skills={skills}
-            activeDraft={studioDraft}
-            onDraftChange={setStudioDraft}
-            onSaved={loadAll}
-          />
-        )}
+          {tab === "studio" && (
+            <StudioView
+              skills={skills}
+              activeDraft={studioDraft}
+              onDraftChange={setStudioDraft}
+              onSaved={loadAll}
+            />
+          )}
 
-        {tab === "eval" && (
-          <EvalLabView
-            skills={skills}
-            initialSkillId={evalSkillId}
-            sandboxStatus={sandbox}
-            modelAdapters={adapters}
-            onEvaluated={loadAll}
-          />
-        )}
+          {tab === "eval" && (
+            <EvalLabView
+              skills={skills}
+              initialSkillId={evalSkillId}
+              sandboxStatus={sandbox}
+              modelAdapters={adapters}
+              onEvaluated={loadAll}
+            />
+          )}
 
-        {tab === "graph" && <DependencyGraphView />}
+          {tab === "graph" && <DependencyGraphView />}
 
-        {tab === "schema" && <SchemaCliView sandboxStatus={sandbox} />}
+          {tab === "schema" && <SchemaCliView sandboxStatus={sandbox} />}
+        </Suspense>
       </main>
     </div>
   );

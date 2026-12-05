@@ -10,6 +10,9 @@ import type {
 import { isSafeRelativePath, validateSkillPackage } from "../schema/validator.js";
 import { signChecksumsPayload, verifyChecksumsSignature } from "./signing.js";
 
+export const MAX_ARCHIVE_ENTRIES = 200;
+export const MAX_ARCHIVE_UNCOMPRESSED_BYTES = 16 * 1024 * 1024;
+
 async function sha256Hex(content: string | Uint8Array): Promise<string> {
   const data = typeof content === "string" ? new TextEncoder().encode(content) : content;
   const copy = new Uint8Array(data.byteLength);
@@ -285,10 +288,19 @@ export async function verifyAndUnpackSkillArchive(
   } = {},
 ): Promise<UnpackVerifyResult> {
   const zip = await JSZip.loadAsync(archiveBytes);
+  const entryList = Object.entries(zip.files);
+  if (entryList.length > MAX_ARCHIVE_ENTRIES) {
+    throw new Error(
+      `Archive rejected: contains ${entryList.length} entries, exceeding maximum of ${MAX_ARCHIVE_ENTRIES}.`,
+    );
+  }
+
   const checksumErrors: string[] = [];
   const extractedFiles = new Map<string, string>();
+  const decoder = new TextDecoder("utf-8", { fatal: false });
+  let totalUncompressedBytes = 0;
 
-  for (const [entryPath, zipEntry] of Object.entries(zip.files)) {
+  for (const [entryPath, zipEntry] of entryList) {
     const rawOriginalName = (zipEntry as unknown as { unsafeOriginalName?: string })
       .unsafeOriginalName;
     if (rawOriginalName) {
@@ -307,8 +319,14 @@ export async function verifyAndUnpackSkillArchive(
     if (!safe.safe) {
       throw new Error(`Archive rejected due to unsafe entry path '${entryPath}': ${safe.reason}`);
     }
-    const text = await zipEntry.async("string");
-    extractedFiles.set(normalized, text);
+    const rawBytes = await zipEntry.async("uint8array");
+    totalUncompressedBytes += rawBytes.byteLength;
+    if (totalUncompressedBytes > MAX_ARCHIVE_UNCOMPRESSED_BYTES) {
+      throw new Error(
+        `Archive rejected: uncompressed size exceeds ${MAX_ARCHIVE_UNCOMPRESSED_BYTES} byte limit.`,
+      );
+    }
+    extractedFiles.set(normalized, decoder.decode(rawBytes));
   }
 
   const manifestRaw = extractedFiles.get("skillforge.json");

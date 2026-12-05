@@ -7,6 +7,7 @@ import {
   BENCHMARK_SUITES,
   EVAL_CONFIG_VERSION,
   GeminiAdapter,
+  MAX_ARCHIVE_ENTRIES,
   OpenAICompatibleAdapter,
   SEEDED_DEMO_SKILLS,
   SKILLFORGE_PACKAGE_JSON_SCHEMA,
@@ -471,5 +472,39 @@ describe("@skillforge/core analyzer, packager, evaluator & sandbox", () => {
     const badRes = testSkillInputContract(base, "invalid-non-object");
     expect(badRes.valid).toBe(false);
     expect(badRes.errors.length).toBeGreaterThan(0);
+  });
+
+  it("blocks signature metadata substitution and excessive archive entry bombs", async () => {
+    const skill = SEEDED_DEMO_SKILLS[0]!;
+    const versionMap = Object.fromEntries(SEEDED_DEMO_SKILLS.map((s) => [s.id, s.version]));
+    const signer = await generateSigningKeyPair();
+    const packed = await packSkillPackage(skill, {
+      existingSkillVersions: versionMap,
+      signingKey: { privateKeyPem: signer.privateKeyPem, publicKeyPem: signer.publicKeyPem },
+    });
+
+    // Reject signature claiming to cover an unexpected file instead of CHECKSUMS.sha256
+    const zip = await JSZip.loadAsync(packed.archiveBytes);
+    const sigObj = JSON.parse(await zip.file("SIGNATURE.ed25519.json")!.async("string")) as {
+      signedFile: string;
+    };
+    sigObj.signedFile = "SKILL.md";
+    zip.file("SIGNATURE.ed25519.json", JSON.stringify(sigObj, null, 2));
+    const spoofedArchive = await zip.generateAsync({ type: "uint8array" });
+
+    const spoofRes = await verifyAndUnpackSkillArchive(spoofedArchive, {
+      existingSkillVersions: versionMap,
+    });
+    expect(spoofRes.signatureVerified).toBe(false);
+    expect(spoofRes.integrityVerified).toBe(false);
+    expect(spoofRes.signatureErrors.join(" ")).toMatch(/CHECKSUMS\.sha256/i);
+
+    // Reject archive exceeding MAX_ARCHIVE_ENTRIES bomb ceiling
+    const bombZip = new JSZip();
+    for (let i = 0; i <= MAX_ARCHIVE_ENTRIES; i++) {
+      bombZip.file(`file-${i}.txt`, "x");
+    }
+    const bombBytes = await bombZip.generateAsync({ type: "uint8array" });
+    await expect(verifyAndUnpackSkillArchive(bombBytes)).rejects.toThrow(/exceeding maximum/i);
   });
 });

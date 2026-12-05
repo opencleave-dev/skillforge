@@ -103,8 +103,14 @@ export interface PgQueryResult<T = Record<string, unknown>> {
   rowCount: number | null;
 }
 
+export interface PgClientLike {
+  query<T = Record<string, unknown>>(text: string, values?: unknown[]): Promise<PgQueryResult<T>>;
+  release(): void;
+}
+
 export interface PgPoolLike {
   query<T = Record<string, unknown>>(text: string, values?: unknown[]): Promise<PgQueryResult<T>>;
+  connect?(): Promise<PgClientLike>;
   end(): Promise<void>;
 }
 
@@ -223,27 +229,39 @@ export class PostgresSkillStore implements AsyncSkillStore {
   }
 
   async listSkills(filter: SkillListFilter = {}): Promise<SkillCatalogRecord[]> {
-    const res = await this.pool.query<{
-      id: string;
-      manifest_json: unknown;
-      validation_json: unknown;
-      created_at: string;
-      updated_at: string;
-    }>(
-      "SELECT id, manifest_json, validation_json, created_at, updated_at FROM skills ORDER BY updated_at DESC",
+    const [skillsRes, latestEvalRes, versionCountRes] = await Promise.all([
+      this.pool.query<{
+        id: string;
+        manifest_json: unknown;
+        validation_json: unknown;
+        created_at: string;
+        updated_at: string;
+      }>(
+        "SELECT id, manifest_json, validation_json, created_at, updated_at FROM skills ORDER BY updated_at DESC",
+      ),
+      this.pool.query<{ skill_id: string; report_json: unknown }>(
+        "SELECT DISTINCT ON (skill_id) skill_id, report_json FROM evaluation_runs ORDER BY skill_id, created_at DESC",
+      ),
+      this.pool.query<{ skill_id: string; cnt: string | number }>(
+        "SELECT skill_id, COUNT(*) AS cnt FROM skill_versions GROUP BY skill_id",
+      ),
+    ]);
+
+    const latestBySkill = new Map<string, EvaluationReport>(
+      latestEvalRes.rows.map((r) => [r.skill_id, parseJsonColumn<EvaluationReport>(r.report_json)]),
+    );
+    const versionCountBySkill = new Map<string, number>(
+      versionCountRes.rows.map((r) => [r.skill_id, Number(r.cnt ?? 0)]),
     );
 
-    let records: SkillCatalogRecord[] = [];
-    for (const row of res.rows) {
-      records.push({
-        skill: parseJsonColumn<SkillPackage>(row.manifest_json),
-        validation: parseJsonColumn<ValidationResult>(row.validation_json),
-        latestEvaluation: await this.getLatestEvaluation(row.id),
-        versionCount: await this.getVersionCount(row.id),
-        createdAt: String(row.created_at),
-        updatedAt: String(row.updated_at),
-      });
-    }
+    let records: SkillCatalogRecord[] = skillsRes.rows.map((row) => ({
+      skill: parseJsonColumn<SkillPackage>(row.manifest_json),
+      validation: parseJsonColumn<ValidationResult>(row.validation_json),
+      latestEvaluation: latestBySkill.get(row.id),
+      versionCount: versionCountBySkill.get(row.id) ?? 0,
+      createdAt: String(row.created_at),
+      updatedAt: String(row.updated_at),
+    }));
 
     if (filter.search?.trim()) {
       const q = filter.search.trim().toLowerCase();
@@ -310,9 +328,12 @@ export class PostgresSkillStore implements AsyncSkillStore {
     });
     const now = new Date().toISOString();
 
-    await this.pool.query("BEGIN");
+    const client = this.pool.connect ? await this.pool.connect() : null;
+    const executor = client ?? this.pool;
+
+    await executor.query("BEGIN");
     try {
-      await this.pool.query(
+      await executor.query(
         `INSERT INTO skills
          (id, name, latest_version, category, description, is_demo_fixture, risk_class, manifest_json, validation_json, created_at, updated_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10, $11)
@@ -341,7 +362,7 @@ export class PostgresSkillStore implements AsyncSkillStore {
         ],
       );
 
-      await this.pool.query(
+      await executor.query(
         `INSERT INTO skill_versions (id, skill_id, version, changelog, manifest_json, created_at)
          VALUES ($1, $2, $3, $4, $5::jsonb, $6)
          ON CONFLICT (skill_id, version) DO UPDATE SET
@@ -357,18 +378,20 @@ export class PostgresSkillStore implements AsyncSkillStore {
         ],
       );
 
-      await this.pool.query("DELETE FROM skill_dependencies WHERE skill_id = $1", [pkg.id]);
+      await executor.query("DELETE FROM skill_dependencies WHERE skill_id = $1", [pkg.id]);
       for (const dep of pkg.dependencies) {
-        await this.pool.query(
+        await executor.query(
           `INSERT INTO skill_dependencies (skill_id, depends_on_skill_id, version_range, optional)
            VALUES ($1, $2, $3, $4)`,
           [pkg.id, dep.skillId, dep.versionRange, Boolean(dep.optional)],
         );
       }
-      await this.pool.query("COMMIT");
+      await executor.query("COMMIT");
     } catch (err) {
-      await this.pool.query("ROLLBACK");
+      await executor.query("ROLLBACK");
       throw err;
+    } finally {
+      client?.release();
     }
 
     return (await this.getSkill(pkg.id))!;

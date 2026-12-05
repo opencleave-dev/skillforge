@@ -132,6 +132,17 @@ export async function verifyChecksumsSignature(
     return { valid: false, fingerprint: "", errors };
   }
 
+  if (signature.signedFile !== "CHECKSUMS.sha256") {
+    errors.push(
+      `Signature must cover 'CHECKSUMS.sha256', got '${String(signature.signedFile ?? "(missing)")}'.`,
+    );
+  }
+
+  if (!signature.signatureBase64 || !signature.signatureBase64.trim()) {
+    errors.push("Signature payload 'signatureBase64' is empty.");
+    return { valid: false, fingerprint: "", errors };
+  }
+
   const actualFingerprint = await computePublicKeyFingerprint(signature.publicKeyPem).catch(
     () => "",
   );

@@ -130,6 +130,8 @@ describe("@skillforge/db SqliteSkillStore", () => {
     };
     let txBackup: MemDb | null = null;
     let failNextDepInsert = false;
+    let connectCalls = 0;
+    let releasedClients = 0;
     const sqlLog: string[] = [];
 
     const cloneState = (src: MemDb): MemDb => ({
@@ -276,6 +278,30 @@ describe("@skillforge/db SqliteSkillStore", () => {
           const rows = Array.from(state.skills.values()) as T[];
           return { rows, rowCount: rows.length };
         }
+        if (sql.includes("DISTINCT ON (skill_id)")) {
+          const seen = new Set<string>();
+          const sorted = [...state.evals].sort((a, b) =>
+            String(b.created_at).localeCompare(String(a.created_at)),
+          );
+          const rows: Array<Record<string, unknown>> = [];
+          for (const e of sorted) {
+            const sid = String(e.skill_id);
+            if (!seen.has(sid)) {
+              seen.add(sid);
+              rows.push({ skill_id: sid, report_json: e.report_json });
+            }
+          }
+          return { rows: rows as T[], rowCount: rows.length };
+        }
+        if (sql.includes("GROUP BY skill_id")) {
+          const counts = new Map<string, number>();
+          for (const v of state.versions.values()) {
+            const sid = String(v.skill_id);
+            counts.set(sid, (counts.get(sid) ?? 0) + 1);
+          }
+          const rows = Array.from(counts.entries()).map(([skill_id, cnt]) => ({ skill_id, cnt }));
+          return { rows: rows as T[], rowCount: rows.length };
+        }
         if (sql.includes("COUNT(*) AS cnt FROM skill_versions")) {
           const cnt = Array.from(state.versions.values()).filter(
             (v) => v.skill_id === String(values[0]),
@@ -346,6 +372,15 @@ describe("@skillforge/db SqliteSkillStore", () => {
         }
         throw new Error(`Unexpected SQL in test mock: ${sql}`);
       },
+      async connect() {
+        connectCalls += 1;
+        return {
+          query: (text, values) => mockPool.query(text, values),
+          release: () => {
+            releasedClients += 1;
+          },
+        };
+      },
       async end() {},
     };
 
@@ -382,6 +417,8 @@ describe("@skillforge/db SqliteSkillStore", () => {
     await expect(pgStore.upsertSkill(failingUpdate)).rejects.toThrow(/Simulated Postgres/i);
     expect(sqlLog).toContain("ROLLBACK");
     expect((await pgStore.getSkill(first.id))?.skill.version).toBe("1.9.0");
+    expect(connectCalls).toBeGreaterThanOrEqual(2);
+    expect(releasedClients).toBe(connectCalls);
 
     expect(await pgStore.deleteSkill(first.id)).toBe(true);
     await pgStore.close();

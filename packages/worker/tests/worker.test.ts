@@ -19,4 +19,17 @@ describe("@skillforge/worker EvaluationWorkerClient", () => {
     expect(res.report.skillId).toBe(skill.id);
     expect(res.report.metrics.compositeScore).toBeGreaterThan(70);
   });
+
+  it("rejects live llm adapterMode inside worker when provider env vars are unset", async () => {
+    const client = new EvaluationWorkerClient({ timeoutMs: 10000 });
+    const skill = SEEDED_DEMO_SKILLS[0]!;
+    await expect(
+      client.runEvaluation({
+        skill,
+        benchmarkId: "core-skill-quality",
+        seed: 42,
+        adapterMode: "llm",
+      }),
+    ).rejects.toThrow(/SKILLFORGE_LLM_PROVIDER/i);
+  });
 });

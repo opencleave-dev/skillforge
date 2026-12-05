@@ -15,6 +15,7 @@ export interface RunEvaluationParams {
   existingSkillVersions?: Record<string, string>;
   timeoutMs?: number;
   sandboxModeOverride?: string;
+  adapterMode?: "deterministic" | "llm";
 }
 
 /**
@@ -113,6 +114,7 @@ export class EvaluationWorkerClient {
         seed: params.seed,
         existingSkillVersions: params.existingSkillVersions,
         sandboxModeOverride: params.sandboxModeOverride,
+        adapterMode: params.adapterMode,
       };
       child.send(payload);
     });

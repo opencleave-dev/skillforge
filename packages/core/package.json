@@ -1,6 +1,6 @@
 {
   "name": "@skillforge/core",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Model-independent domain engine, JSON Schema, validation, static analyzer, dependency graph, evaluator, packager, and sandbox boundary for SkillForge.",
   "type": "module",
   "exports": {

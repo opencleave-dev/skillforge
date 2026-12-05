@@ -373,3 +373,61 @@ export interface SkillVersionRecord {
   manifest: SkillPackage;
   createdAt: string;
 }
+
+export interface SigningKeyPair {
+  algorithm: "Ed25519";
+  fingerprint: string;
+  publicKeyPem: string;
+  privateKeyPem: string;
+  createdAt: string;
+}
+
+export interface PackageSignature {
+  algorithm: "Ed25519";
+  signedFile: "CHECKSUMS.sha256";
+  fingerprint: string;
+  publicKeyPem: string;
+  signatureBase64: string;
+  signedAt: string;
+}
+
+export interface SkillLockfileEntry {
+  skillId: string;
+  version: string;
+  category: SkillCategory;
+  manifestSha256: string;
+  riskClass: RiskClass;
+  requiredBy: Array<{ skillId: string; versionRange: string }>;
+}
+
+export interface SkillLockfile {
+  lockfileVersion: "1.0.0";
+  rootSkillId: string;
+  rootVersion: string;
+  generatedAt: string;
+  healthy: boolean;
+  maxEffectiveRisk: RiskClass;
+  resolvedSkills: SkillLockfileEntry[];
+  toolRequirements: string[];
+  issues: string[];
+}
+
+export interface EvaluationTrendPoint {
+  evaluationId: string;
+  skillId: string;
+  skillVersion: string;
+  benchmarkId: string;
+  compositeScore: number;
+  passRate: number;
+  safety: number;
+  reliability: number;
+  latencyMs: number;
+  adapterMode: EvaluationReport["adapterMode"];
+  createdAt: string;
+}
+
+export interface ContractTestResult {
+  valid: boolean;
+  errors: Array<{ path: string; message: string }>;
+  normalizedInput: Record<string, unknown>;
+}

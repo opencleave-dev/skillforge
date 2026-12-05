@@ -5,18 +5,27 @@ import JSZip from "jszip";
 import { describe, expect, it } from "vitest";
 import {
   BENCHMARK_SUITES,
+  EVAL_CONFIG_VERSION,
+  GeminiAdapter,
+  OpenAICompatibleAdapter,
   SEEDED_DEMO_SKILLS,
   SKILLFORGE_PACKAGE_JSON_SCHEMA,
   analyzeRepositoryFiles,
   buildContainerRunPlan,
   buildDependencyGraph,
+  createConfiguredModelAdapter,
   describeModelAdapters,
   diffSkillPackages,
   evaluateSkillPackage,
+  evaluateSkillPackageAsync,
   exportSkillForTarget,
+  generateSampleContractInput,
+  generateSigningKeyPair,
   isSafeRelativePath,
   packSkillPackage,
   parseSkillMarkdown,
+  resolveSkillLockfile,
+  testSkillInputContract,
   validateSkillPackage,
   verifyAndUnpackSkillArchive,
 } from "../src/index.js";
@@ -259,5 +268,208 @@ describe("@skillforge/core analyzer, packager, evaluator & sandbox", () => {
     );
     expect(parsedWithDeps.dependencies).toHaveLength(1);
     expect(parsedWithDeps.dependencies[0]?.skillId).toBe("secrets-and-ssrf-guard");
+  });
+
+  it("signs archives with Ed25519 and rejects wrong keys or tampered checksums", async () => {
+    const skill = SEEDED_DEMO_SKILLS[0]!;
+    const versionMap = Object.fromEntries(SEEDED_DEMO_SKILLS.map((s) => [s.id, s.version]));
+    const signerA = await generateSigningKeyPair();
+    const signerB = await generateSigningKeyPair();
+
+    expect(signerA.algorithm).toBe("Ed25519");
+    expect(signerA.fingerprint).toMatch(/^[a-f0-9]{64}$/);
+    expect(signerA.publicKeyPem).toContain("BEGIN PUBLIC KEY");
+    expect(signerA.privateKeyPem).toContain("BEGIN PRIVATE KEY");
+
+    const packed = await packSkillPackage(skill, {
+      existingSkillVersions: versionMap,
+      signingKey: {
+        privateKeyPem: signerA.privateKeyPem,
+        publicKeyPem: signerA.publicKeyPem,
+      },
+    });
+    expect(packed.signature).toBeDefined();
+    expect(packed.signature?.fingerprint).toBe(signerA.fingerprint);
+    expect(packed.files["SIGNATURE.ed25519.json"]).toBeDefined();
+
+    const verified = await verifyAndUnpackSkillArchive(packed.archiveBytes, {
+      existingSkillVersions: versionMap,
+      expectedPublicKeyPem: signerA.publicKeyPem,
+    });
+    expect(verified.integrityVerified).toBe(true);
+    expect(verified.signaturePresent).toBe(true);
+    expect(verified.signatureVerified).toBe(true);
+    expect(verified.signerFingerprint).toBe(signerA.fingerprint);
+    expect(verified.signatureErrors).toEqual([]);
+
+    const wrongSigner = await verifyAndUnpackSkillArchive(packed.archiveBytes, {
+      existingSkillVersions: versionMap,
+      expectedPublicKeyPem: signerB.publicKeyPem,
+    });
+    expect(wrongSigner.integrityVerified).toBe(false);
+    expect(wrongSigner.signatureVerified).toBe(false);
+    expect(wrongSigner.signatureErrors.length).toBeGreaterThan(0);
+
+    // Tamper CHECKSUMS.sha256 inside zip while keeping JSON intact
+    const zip = await JSZip.loadAsync(packed.archiveBytes);
+    const sigJson = JSON.parse(await zip.file("SIGNATURE.ed25519.json")!.async("string")) as {
+      signatureBase64: string;
+    };
+    sigJson.signatureBase64 = Buffer.from("tampered-signature-bytes").toString("base64");
+    zip.file("SIGNATURE.ed25519.json", JSON.stringify(sigJson, null, 2));
+    const tamperedBytes = await zip.generateAsync({ type: "uint8array" });
+
+    const tamperedResult = await verifyAndUnpackSkillArchive(tamperedBytes, {
+      existingSkillVersions: versionMap,
+    });
+    expect(tamperedResult.signaturePresent).toBe(true);
+    expect(tamperedResult.signatureVerified).toBe(false);
+    expect(tamperedResult.integrityVerified).toBe(false);
+
+    // Unsigned archive fails when caller requires trusted key
+    const unsignedPacked = await packSkillPackage(skill, { existingSkillVersions: versionMap });
+    const unsignedCheck = await verifyAndUnpackSkillArchive(unsignedPacked.archiveBytes, {
+      existingSkillVersions: versionMap,
+      expectedPublicKeyPem: signerA.publicKeyPem,
+    });
+    expect(unsignedCheck.signaturePresent).toBe(false);
+    expect(unsignedCheck.integrityVerified).toBe(false);
+    expect(unsignedCheck.signatureErrors.join(" ")).toMatch(/missing/i);
+  });
+
+  it("supports env-gated OpenAI-compatible and Gemini adapters with async evaluation", async () => {
+    expect(() => createConfiguredModelAdapter({}, "llm")).toThrow(/not configured/i);
+
+    const skill = SEEDED_DEMO_SKILLS[0]!;
+    const expectedKeys = Array.from(new Set(skill.tests.flatMap((t) => t.expectedJsonKeys ?? [])));
+    const expectedTokens = Array.from(
+      new Set(skill.tests.flatMap((t) => t.expectedContains ?? [])),
+    );
+    const responseBodyObj: Record<string, string> = Object.fromEntries(
+      expectedKeys.map((k) => [k, "ok"]),
+    );
+    responseBodyObj.signals = expectedTokens.join(" ");
+
+    const openaiFetch: typeof fetch = async (input) => {
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      expect(url).toContain("/chat/completions");
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: JSON.stringify(responseBodyObj) } }],
+        }),
+        { status: 200 },
+      );
+    };
+
+    const openaiAdapter = new OpenAICompatibleAdapter({
+      apiKey: "test-openai-key",
+      model: "gpt-4o-mini",
+      fetchImpl: openaiFetch,
+    });
+    const status = await detectContainerRuntime("static-only");
+    const openaiReport = await evaluateSkillPackageAsync(skill, {
+      benchmarkId: BENCHMARK_SUITES[0]!.id,
+      seed: 42,
+      sandboxStatus: status,
+      adapter: openaiAdapter,
+    });
+    expect(openaiReport.evalConfigVersion).toBe(EVAL_CONFIG_VERSION);
+    expect(openaiReport.adapterId).toBe("openai-compatible-adapter");
+    expect(openaiReport.metrics.passRate).toBe(100);
+
+    const geminiFetch: typeof fetch = async (input) => {
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      expect(url).toContain(":generateContent");
+      return new Response(
+        JSON.stringify({
+          candidates: [{ content: { parts: [{ text: JSON.stringify(responseBodyObj) }] } }],
+        }),
+        { status: 200 },
+      );
+    };
+
+    const geminiAdapter = createConfiguredModelAdapter(
+      {
+        SKILLFORGE_LLM_PROVIDER: "gemini",
+        SKILLFORGE_LLM_API_KEY: "test-gemini-key",
+        SKILLFORGE_LLM_MODEL: "gemini-2.5-flash",
+      },
+      "llm",
+      geminiFetch,
+    );
+    expect(geminiAdapter).toBeInstanceOf(GeminiAdapter);
+    const geminiReport = await evaluateSkillPackageAsync(skill, {
+      benchmarkId: BENCHMARK_SUITES[0]!.id,
+      seed: 7,
+      sandboxStatus: status,
+      adapter: geminiAdapter,
+    });
+    expect(geminiReport.adapterId).toBe("gemini-adapter");
+    expect(geminiReport.metrics.passRate).toBe(100);
+  });
+
+  it("resolves transitive lockfiles, detects cycles, and tests input contracts", async () => {
+    const base = SEEDED_DEMO_SKILLS[0]!;
+    const depLeaf = {
+      ...base,
+      id: "leaf-dep-skill",
+      name: "Leaf Dep Skill",
+      version: "1.2.0",
+      dependencies: [],
+      permissions: { ...base.permissions, riskClass: "high" as const },
+      requiredTools: [{ name: "git-diff", purpose: "Inspect diff", required: true }],
+    };
+    const midSkill = {
+      ...base,
+      id: "mid-dep-skill",
+      name: "Mid Dep Skill",
+      version: "1.1.0",
+      dependencies: [{ skillId: "leaf-dep-skill", versionRange: "^1.0.0", optional: false }],
+      permissions: { ...base.permissions, riskClass: "medium" as const },
+    };
+    const rootSkill = {
+      ...base,
+      id: "root-app-skill",
+      name: "Root App Skill",
+      version: "2.0.0",
+      dependencies: [{ skillId: "mid-dep-skill", versionRange: "^1.0.0", optional: false }],
+      permissions: { ...base.permissions, riskClass: "low" as const },
+    };
+
+    const lock = await resolveSkillLockfile("root-app-skill", [rootSkill, midSkill, depLeaf]);
+    expect(lock.healthy).toBe(true);
+    expect(lock.lockfileVersion).toBe("1.0.0");
+    expect(lock.resolvedSkills.map((s) => s.skillId)).toEqual([
+      "leaf-dep-skill",
+      "mid-dep-skill",
+      "root-app-skill",
+    ]);
+    expect(lock.maxEffectiveRisk).toBe("high");
+    expect(lock.toolRequirements).toContain("git-diff");
+
+    // Cyclic closure flags unhealthy issue
+    const cyclicLeaf = {
+      ...depLeaf,
+      dependencies: [{ skillId: "root-app-skill", versionRange: "^2.0.0", optional: false }],
+    };
+    const cyclicLock = await resolveSkillLockfile("root-app-skill", [
+      rootSkill,
+      midSkill,
+      cyclicLeaf,
+    ]);
+    expect(cyclicLock.healthy).toBe(false);
+    expect(cyclicLock.issues.join(" ")).toMatch(/cycle/i);
+
+    // Contract playground helpers
+    const sampleInput = generateSampleContractInput(base.contracts.inputSchema);
+    const validRes = testSkillInputContract(base, sampleInput);
+    expect(validRes.valid).toBe(true);
+    expect(validRes.errors).toEqual([]);
+
+    const badRes = testSkillInputContract(base, "invalid-non-object");
+    expect(badRes.valid).toBe(false);
+    expect(badRes.errors.length).toBeGreaterThan(0);
   });
 });

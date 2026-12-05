@@ -118,7 +118,7 @@ export function analyzeRepositoryFiles(
       continue;
     }
 
-    const sizeBytes = file.sizeBytes ?? Buffer.byteLength(file.content, "utf8");
+    const sizeBytes = file.sizeBytes ?? new TextEncoder().encode(file.content).byteLength;
     totalBytes += sizeBytes;
     filesScanned += 1;
 

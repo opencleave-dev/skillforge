@@ -5,5 +5,7 @@ export * from "./analyzer/repo-analyzer.js";
 export * from "./graph/dependency-graph.js";
 export * from "./eval/evaluator.js";
 export * from "./packager/packager.js";
+export * from "./packager/signing.js";
+export * from "./packager/lockfile.js";
 export * from "./sandbox/sandbox.js";
 export * from "./seed/catalog.js";

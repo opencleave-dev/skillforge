@@ -2,8 +2,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { SEEDED_DEMO_SKILLS } from "@skillforge/core";
-import { SqliteSkillStore } from "../src/index.js";
+import {
+  POSTGRES_MIGRATIONS,
+  PostgresSkillStore,
+  SqliteSkillStore,
+  createAsyncSkillStoreFromEnv,
+  type PgPoolLike,
+  type PgQueryResult,
+} from "../src/index.js";
+import { SEEDED_DEMO_SKILLS, createStaticOnlyStatus, evaluateSkillPackage } from "@skillforge/core";
 
 describe("@skillforge/db SqliteSkillStore", () => {
   it("seeds 10 demo skills and 2 benchmark suites idempotently", () => {
@@ -60,5 +67,323 @@ describe("@skillforge/db SqliteSkillStore", () => {
 
     store2.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("tracks chronological evaluation trends and defaults env factory to SQLite", async () => {
+    const store = await createAsyncSkillStoreFromEnv({}, ":memory:");
+    expect(store.driver).toBe("sqlite");
+    await store.init();
+    await store.seedIfEmpty();
+
+    const skill = SEEDED_DEMO_SKILLS[0]!;
+    const staticStatus = createStaticOnlyStatus("Static test evaluation");
+    const run1 = {
+      ...evaluateSkillPackage(skill, {
+        benchmarkId: "core-skill-quality",
+        seed: 1,
+        sandboxStatus: staticStatus,
+      }),
+      id: "eval-trend-1",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    };
+    const run2 = {
+      ...evaluateSkillPackage(skill, {
+        benchmarkId: "core-skill-quality",
+        seed: 2,
+        sandboxStatus: staticStatus,
+      }),
+      id: "eval-trend-2",
+      createdAt: "2026-01-02T00:00:00.000Z",
+    };
+    await store.saveEvaluationRun(run2);
+    await store.saveEvaluationRun(run1);
+
+    const trends = await store.getEvaluationTrends(skill.id);
+    expect(trends.some((t) => t.evaluationId === "eval-trend-1")).toBe(true);
+    expect(trends.some((t) => t.evaluationId === "eval-trend-2")).toBe(true);
+    const idx1 = trends.findIndex((t) => t.evaluationId === "eval-trend-1");
+    const idx2 = trends.findIndex((t) => t.evaluationId === "eval-trend-2");
+    expect(idx1).toBeLessThan(idx2);
+    await store.close();
+  });
+
+  it("executes PostgresSkillStore queries, seeding, trends, and transactional rollbacks against PgPoolLike", async () => {
+    interface MemDb {
+      skills: Map<string, Record<string, unknown>>;
+      versions: Map<string, Record<string, unknown>>;
+      deps: Array<{
+        skill_id: string;
+        depends_on_skill_id: string;
+        version_range: string;
+        optional: boolean;
+      }>;
+      suites: Map<string, Record<string, unknown>>;
+      evals: Array<Record<string, unknown>>;
+    }
+
+    let state: MemDb = {
+      skills: new Map(),
+      versions: new Map(),
+      deps: [],
+      suites: new Map(),
+      evals: [],
+    };
+    let txBackup: MemDb | null = null;
+    let failNextDepInsert = false;
+    const sqlLog: string[] = [];
+
+    const cloneState = (src: MemDb): MemDb => ({
+      skills: new Map(Array.from(src.skills.entries()).map(([k, v]) => [k, { ...v }])),
+      versions: new Map(Array.from(src.versions.entries()).map(([k, v]) => [k, { ...v }])),
+      deps: src.deps.map((d) => ({ ...d })),
+      suites: new Map(Array.from(src.suites.entries()).map(([k, v]) => [k, { ...v }])),
+      evals: src.evals.map((e) => ({ ...e })),
+    });
+
+    const mockPool: PgPoolLike = {
+      async query<T = Record<string, unknown>>(
+        text: string,
+        values: unknown[] = [],
+      ): Promise<PgQueryResult<T>> {
+        const sql = text.trim();
+        sqlLog.push(sql);
+
+        if (sql.startsWith("CREATE TABLE")) {
+          return { rows: [], rowCount: 0 };
+        }
+        if (sql === "BEGIN") {
+          txBackup = cloneState(state);
+          return { rows: [], rowCount: 0 };
+        }
+        if (sql === "COMMIT") {
+          txBackup = null;
+          return { rows: [], rowCount: 0 };
+        }
+        if (sql === "ROLLBACK") {
+          if (txBackup) {
+            state = txBackup;
+            txBackup = null;
+          }
+          return { rows: [], rowCount: 0 };
+        }
+        if (sql === "SELECT COUNT(*) AS cnt FROM benchmark_suites") {
+          return { rows: [{ cnt: state.suites.size } as T], rowCount: 1 };
+        }
+        if (sql === "SELECT COUNT(*) AS cnt FROM skills") {
+          return { rows: [{ cnt: state.skills.size } as T], rowCount: 1 };
+        }
+        if (sql.startsWith("INSERT INTO benchmark_suites")) {
+          const [id, version, name, description, evalCfg, suiteJson, createdAt] = values;
+          state.suites.set(`${id}@${version}`, {
+            id,
+            version,
+            name,
+            description,
+            eval_config_version: evalCfg,
+            suite_json: suiteJson,
+            created_at: createdAt,
+          });
+          return { rows: [], rowCount: 1 };
+        }
+        if (sql.startsWith("SELECT suite_json FROM benchmark_suites")) {
+          return {
+            rows: Array.from(state.suites.values()).map((r) => ({ suite_json: r.suite_json }) as T),
+            rowCount: state.suites.size,
+          };
+        }
+        if (sql === "SELECT id, latest_version FROM skills") {
+          return {
+            rows: Array.from(state.skills.values()).map(
+              (r) => ({ id: r.id, latest_version: r.latest_version }) as T,
+            ),
+            rowCount: state.skills.size,
+          };
+        }
+        if (sql.startsWith("INSERT INTO skills")) {
+          const [
+            id,
+            name,
+            latestVersion,
+            category,
+            description,
+            isDemo,
+            riskClass,
+            manifestJson,
+            validationJson,
+            createdAt,
+            updatedAt,
+          ] = values;
+          const prev = state.skills.get(String(id));
+          state.skills.set(String(id), {
+            id,
+            name,
+            latest_version: latestVersion,
+            category,
+            description,
+            is_demo_fixture: isDemo,
+            risk_class: riskClass,
+            manifest_json: manifestJson,
+            validation_json: validationJson,
+            created_at: prev?.created_at ?? createdAt,
+            updated_at: updatedAt,
+          });
+          return { rows: [], rowCount: 1 };
+        }
+        if (sql.startsWith("INSERT INTO skill_versions")) {
+          const [id, skillId, version, changelog, manifestJson, createdAt] = values;
+          state.versions.set(`${skillId}@${version}`, {
+            id,
+            skill_id: skillId,
+            version,
+            changelog,
+            manifest_json: manifestJson,
+            created_at: createdAt,
+          });
+          return { rows: [], rowCount: 1 };
+        }
+        if (sql.startsWith("DELETE FROM skill_dependencies")) {
+          state.deps = state.deps.filter((d) => d.skill_id !== String(values[0]));
+          return { rows: [], rowCount: 1 };
+        }
+        if (sql.startsWith("INSERT INTO skill_dependencies")) {
+          if (failNextDepInsert) {
+            failNextDepInsert = false;
+            throw new Error("Simulated Postgres constraint violation");
+          }
+          state.deps.push({
+            skill_id: String(values[0]),
+            depends_on_skill_id: String(values[1]),
+            version_range: String(values[2]),
+            optional: Boolean(values[3]),
+          });
+          return { rows: [], rowCount: 1 };
+        }
+        if (sql.startsWith("DELETE FROM skills WHERE id = $1")) {
+          const existed = state.skills.delete(String(values[0]));
+          return { rows: [], rowCount: existed ? 1 : 0 };
+        }
+        if (sql.includes("FROM skills WHERE id = $1")) {
+          const row = state.skills.get(String(values[0]));
+          return { rows: row ? [row as T] : [], rowCount: row ? 1 : 0 };
+        }
+        if (sql === "SELECT manifest_json FROM skills ORDER BY id ASC") {
+          const rows = Array.from(state.skills.values())
+            .sort((a, b) => String(a.id).localeCompare(String(b.id)))
+            .map((r) => ({ manifest_json: r.manifest_json }) as T);
+          return { rows, rowCount: rows.length };
+        }
+        if (sql.includes("FROM skills ORDER BY updated_at DESC")) {
+          const rows = Array.from(state.skills.values()) as T[];
+          return { rows, rowCount: rows.length };
+        }
+        if (sql.includes("COUNT(*) AS cnt FROM skill_versions")) {
+          const cnt = Array.from(state.versions.values()).filter(
+            (v) => v.skill_id === String(values[0]),
+          ).length;
+          return { rows: [{ cnt } as T], rowCount: 1 };
+        }
+        if (sql.includes("FROM skill_versions WHERE skill_id = $1 ORDER BY created_at DESC")) {
+          const rows = Array.from(state.versions.values()).filter(
+            (v) => v.skill_id === String(values[0]),
+          ) as T[];
+          return { rows, rowCount: rows.length };
+        }
+        if (sql.startsWith("INSERT INTO evaluation_runs")) {
+          const [
+            id,
+            skillId,
+            skillVersion,
+            benchmarkId,
+            benchmarkVersion,
+            evalCfg,
+            adapterId,
+            sandboxMode,
+            passRate,
+            correctness,
+            reliability,
+            safety,
+            latencyMs,
+            compositeScore,
+            reportJson,
+            createdAt,
+          ] = values;
+          state.evals.push({
+            id,
+            skill_id: skillId,
+            skill_version: skillVersion,
+            benchmark_id: benchmarkId,
+            benchmark_version: benchmarkVersion,
+            eval_config_version: evalCfg,
+            adapter_id: adapterId,
+            sandbox_mode: sandboxMode,
+            pass_rate: passRate,
+            correctness,
+            reliability,
+            safety,
+            latency_ms: latencyMs,
+            composite_score: compositeScore,
+            report_json: reportJson,
+            created_at: createdAt,
+          });
+          return { rows: [], rowCount: 1 };
+        }
+        if (
+          sql.includes("FROM evaluation_runs WHERE skill_id = $1 ORDER BY created_at DESC LIMIT 1")
+        ) {
+          const matching = state.evals
+            .filter((e) => e.skill_id === String(values[0]))
+            .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+          return {
+            rows: matching[0] ? [{ report_json: matching[0].report_json } as T] : [],
+            rowCount: matching[0] ? 1 : 0,
+          };
+        }
+        if (sql.includes("FROM evaluation_runs WHERE skill_id = $1 ORDER BY created_at ASC")) {
+          const matching = state.evals
+            .filter((e) => e.skill_id === String(values[0]))
+            .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+          return { rows: matching as T[], rowCount: matching.length };
+        }
+        throw new Error(`Unexpected SQL in test mock: ${sql}`);
+      },
+      async end() {},
+    };
+
+    const pgStore = new PostgresSkillStore(mockPool);
+    expect(pgStore.driver).toBe("postgres");
+    await pgStore.init();
+    expect(sqlLog[0]).toBe(POSTGRES_MIGRATIONS.trim());
+
+    await pgStore.seedIfEmpty();
+    expect((await pgStore.listBenchmarkSuites()).length).toBe(2);
+    expect((await pgStore.listSkills()).length).toBe(10);
+
+    const securityOnly = await pgStore.listSkills({ category: "security" });
+    expect(securityOnly.length).toBeGreaterThan(0);
+    expect(securityOnly.every((r) => r.skill.category === "security")).toBe(true);
+
+    const first = SEEDED_DEMO_SKILLS[0]!;
+    const bumped = { ...first, version: "1.9.0", isDemoFixture: false };
+    await pgStore.upsertSkill(bumped, { changelog: "PG update" });
+    expect((await pgStore.getSkill(first.id))?.skill.version).toBe("1.9.0");
+    expect((await pgStore.listVersions(first.id)).map((v) => v.version)).toContain("1.9.0");
+    expect((await pgStore.getEvaluationTrends(first.id)).length).toBeGreaterThanOrEqual(1);
+    expect((await pgStore.getDependencyGraph()).healthy).toBe(true);
+
+    // Transactional rollback preserves version 1.9.0 when dep insert throws
+    failNextDepInsert = true;
+    const failingUpdate = {
+      ...bumped,
+      version: "2.0.0",
+      dependencies: [
+        { skillId: SEEDED_DEMO_SKILLS[1]!.id, versionRange: "^1.0.0", optional: false },
+      ],
+    };
+    await expect(pgStore.upsertSkill(failingUpdate)).rejects.toThrow(/Simulated Postgres/i);
+    expect(sqlLog).toContain("ROLLBACK");
+    expect((await pgStore.getSkill(first.id))?.skill.version).toBe("1.9.0");
+
+    expect(await pgStore.deleteSkill(first.id)).toBe(true);
+    await pgStore.close();
   });
 });

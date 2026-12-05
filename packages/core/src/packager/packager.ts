@@ -1,12 +1,14 @@
 import JSZip from "jszip";
 import type {
   ExportTarget,
+  PackageSignature,
   SkillDiffLine,
   SkillDiffReport,
   SkillPackage,
   ValidationResult,
 } from "../types.js";
 import { isSafeRelativePath, validateSkillPackage } from "../schema/validator.js";
+import { signChecksumsPayload, verifyChecksumsSignature } from "./signing.js";
 
 async function sha256Hex(content: string | Uint8Array): Promise<string> {
   const data = typeof content === "string" ? new TextEncoder().encode(content) : content;
@@ -160,16 +162,21 @@ export interface PackedSkillBundle {
   manifest: SkillPackage;
   files: Record<string, string>;
   checksums: Record<string, string>;
+  signature?: PackageSignature;
   archiveBase64: string;
   archiveBytes: Uint8Array;
 }
 
 /**
- * Packages a validated skill into a deterministic, checksummed ZIP archive and canonical manifest.
+ * Packages a validated skill into a deterministic, checksummed (and optionally Ed25519-signed)
+ * ZIP archive and canonical manifest.
  */
 export async function packSkillPackage(
   pkg: SkillPackage,
-  options: { existingSkillVersions?: Record<string, string> } = {},
+  options: {
+    existingSkillVersions?: Record<string, string>;
+    signingKey?: { privateKeyPem: string; publicKeyPem?: string };
+  } = {},
 ): Promise<PackedSkillBundle> {
   const validation = validateSkillPackage(pkg, {
     existingSkillVersions: options.existingSkillVersions,
@@ -220,6 +227,16 @@ export async function packSkillPackage(
     .join("\n");
   files["CHECKSUMS.sha256"] = `${checksumLines}\n`;
 
+  let signature: PackageSignature | undefined;
+  if (options.signingKey?.privateKeyPem) {
+    signature = await signChecksumsPayload(
+      files["CHECKSUMS.sha256"],
+      options.signingKey.privateKeyPem,
+      options.signingKey.publicKeyPem,
+    );
+    files["SIGNATURE.ed25519.json"] = JSON.stringify(signature, null, 2);
+  }
+
   const zip = new JSZip();
   const fixedDate = new Date("2026-01-01T00:00:00.000Z");
   for (const [path, content] of Object.entries(files).sort(([a], [b]) => a.localeCompare(b))) {
@@ -231,13 +248,18 @@ export async function packSkillPackage(
     compression: "DEFLATE",
     compressionOptions: { level: 6 },
   });
-  const archiveBase64 = Buffer.from(archiveBytes).toString("base64");
+  let binary = "";
+  for (let i = 0; i < archiveBytes.length; i++) {
+    binary += String.fromCharCode(archiveBytes[i]!);
+  }
+  const archiveBase64 = btoa(binary);
 
   return {
     packageFilename: `${pkg.id}-${pkg.version}.skillpack.zip`,
     manifest: canonicalManifest,
     files,
     checksums: preHashes,
+    signature,
     archiveBase64,
     archiveBytes,
   };
@@ -247,13 +269,20 @@ export interface UnpackVerifyResult {
   skill: SkillPackage;
   integrityVerified: boolean;
   checksumErrors: string[];
+  signaturePresent: boolean;
+  signatureVerified: boolean;
+  signerFingerprint?: string;
+  signatureErrors: string[];
   validation: ValidationResult;
   filesFound: string[];
 }
 
 export async function verifyAndUnpackSkillArchive(
   archiveBytes: Uint8Array,
-  options: { existingSkillVersions?: Record<string, string> } = {},
+  options: {
+    existingSkillVersions?: Record<string, string>;
+    expectedPublicKeyPem?: string;
+  } = {},
 ): Promise<UnpackVerifyResult> {
   const zip = await JSZip.loadAsync(archiveBytes);
   const checksumErrors: string[] = [];
@@ -323,6 +352,35 @@ export async function verifyAndUnpackSkillArchive(
     strictTestsRequired: false,
   });
 
+  let signaturePresent = false;
+  let signatureVerified = false;
+  let signerFingerprint: string | undefined;
+  const signatureErrors: string[] = [];
+
+  const sigRaw = extractedFiles.get("SIGNATURE.ed25519.json");
+  if (sigRaw) {
+    signaturePresent = true;
+    try {
+      const sigObj = JSON.parse(sigRaw) as PackageSignature;
+      const sigCheck = await verifyChecksumsSignature(
+        checksumFile ?? "",
+        sigObj,
+        options.expectedPublicKeyPem,
+      );
+      signatureVerified = sigCheck.valid;
+      signerFingerprint = sigCheck.fingerprint || undefined;
+      signatureErrors.push(...sigCheck.errors);
+    } catch (err) {
+      signatureErrors.push(
+        err instanceof Error ? err.message : "Malformed SIGNATURE.ed25519.json.",
+      );
+    }
+  } else if (options.expectedPublicKeyPem) {
+    signatureErrors.push("Expected a signed archive, but SIGNATURE.ed25519.json was missing.");
+  }
+
+  const sigOk = signaturePresent ? signatureVerified : !options.expectedPublicKeyPem;
+
   return {
     skill: {
       ...manifest,
@@ -333,8 +391,12 @@ export async function verifyAndUnpackSkillArchive(
         provenanceFiles: Array.from(extractedFiles.keys()).sort(),
       },
     },
-    integrityVerified: checksumErrors.length === 0 && validation.valid,
+    integrityVerified: checksumErrors.length === 0 && validation.valid && sigOk,
     checksumErrors,
+    signaturePresent,
+    signatureVerified,
+    signerFingerprint,
+    signatureErrors,
     validation,
     filesFound: Array.from(extractedFiles.keys()).sort(),
   };

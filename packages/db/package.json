@@ -1,7 +1,7 @@
 {
   "name": "@skillforge/db",
-  "version": "0.1.0",
-  "description": "Durable relational SQLite store and repository interfaces for SkillForge.",
+  "version": "0.2.0",
+  "description": "Durable relational SQLite and PostgreSQL stores for SkillForge.",
   "type": "module",
   "exports": {
     ".": {
@@ -15,10 +15,12 @@
   },
   "dependencies": {
     "@skillforge/core": "workspace:*",
+    "pg": "8.23.1",
     "semver": "7.8.6",
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@types/pg": "8.23.1",
     "@types/semver": "7.8.0"
   }
 }

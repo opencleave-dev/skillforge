@@ -1,5 +1,6 @@
 import {
-  evaluateSkillPackage,
+  createConfiguredModelAdapter,
+  evaluateSkillPackageAsync,
   type EvaluationReport,
   type SandboxStatus,
   type SkillPackage,
@@ -13,6 +14,7 @@ export interface WorkerEvalRequest {
   seed?: number;
   existingSkillVersions?: Record<string, string>;
   sandboxModeOverride?: string;
+  adapterMode?: "deterministic" | "llm";
 }
 
 export interface WorkerEvalResponse {
@@ -26,11 +28,13 @@ export interface WorkerEvalResponse {
 process.on("message", async (msg: WorkerEvalRequest) => {
   try {
     const sandboxStatus = await detectContainerRuntime(msg.sandboxModeOverride);
-    const report = evaluateSkillPackage(msg.skill, {
+    const adapter = createConfiguredModelAdapter(process.env, msg.adapterMode ?? "deterministic");
+    const report = await evaluateSkillPackageAsync(msg.skill, {
       benchmarkId: msg.benchmarkId,
       seed: msg.seed,
       sandboxStatus,
       existingSkillVersions: msg.existingSkillVersions,
+      adapter,
     });
     const response: WorkerEvalResponse = {
       requestId: msg.requestId,

@@ -11,6 +11,7 @@ import {
   type BenchmarkSuite,
   type DependencyGraphReport,
   type EvaluationReport,
+  type EvaluationTrendPoint,
   type RepoAnalysisReport,
   type RiskClass,
   type SkillCatalogRecord,
@@ -51,6 +52,7 @@ export interface SkillStore {
   listBenchmarkSuites(): BenchmarkSuite[];
   saveEvaluationRun(report: EvaluationReport): void;
   listEvaluations(skillId?: string): EvaluationReport[];
+  getEvaluationTrends(skillId?: string): EvaluationTrendPoint[];
   saveImportRecord(report: RepoAnalysisReport): ImportHistoryEntry;
   listImportRecords(limit?: number): ImportHistoryEntry[];
   getDependencyGraph(): DependencyGraphReport;
@@ -437,6 +439,63 @@ export class SqliteSkillStore implements SkillStore {
           .all() as Array<{ report_json: string }>);
 
     return rows.map((r) => JSON.parse(r.report_json) as EvaluationReport);
+  }
+
+  getEvaluationTrends(skillId?: string): EvaluationTrendPoint[] {
+    const rows = skillId
+      ? (this.db
+          .prepare(
+            `SELECT id, skill_id, skill_version, benchmark_id, composite_score, pass_rate, safety, reliability, latency_ms, report_json, created_at
+             FROM evaluation_runs WHERE skill_id = ? ORDER BY created_at ASC LIMIT 60`,
+          )
+          .all(skillId) as Array<{
+          id: string;
+          skill_id: string;
+          skill_version: string;
+          benchmark_id: string;
+          composite_score: number;
+          pass_rate: number;
+          safety: number;
+          reliability: number;
+          latency_ms: number;
+          report_json: string;
+          created_at: string;
+        }>)
+      : (this.db
+          .prepare(
+            `SELECT id, skill_id, skill_version, benchmark_id, composite_score, pass_rate, safety, reliability, latency_ms, report_json, created_at
+             FROM evaluation_runs ORDER BY created_at ASC LIMIT 100`,
+          )
+          .all() as Array<{
+          id: string;
+          skill_id: string;
+          skill_version: string;
+          benchmark_id: string;
+          composite_score: number;
+          pass_rate: number;
+          safety: number;
+          reliability: number;
+          latency_ms: number;
+          report_json: string;
+          created_at: string;
+        }>);
+
+    return rows.map((r) => {
+      const parsed = JSON.parse(r.report_json) as EvaluationReport;
+      return {
+        evaluationId: r.id,
+        skillId: r.skill_id,
+        skillVersion: r.skill_version,
+        benchmarkId: r.benchmark_id,
+        compositeScore: r.composite_score,
+        passRate: r.pass_rate,
+        safety: r.safety,
+        reliability: r.reliability,
+        latencyMs: r.latency_ms,
+        adapterMode: parsed.adapterMode ?? "deterministic-builtin",
+        createdAt: r.created_at,
+      };
+    });
   }
 
   saveImportRecord(report: RepoAnalysisReport): ImportHistoryEntry {

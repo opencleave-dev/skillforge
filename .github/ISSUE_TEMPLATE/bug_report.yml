@@ -1,0 +1,29 @@
+name: Bug Report
+description: Report a reproducible defect in SkillForge core, CLI, API, worker, or web workbench.
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: Clear summary of what happened and what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction Steps
+      description: Commands, manifest snippet, or UI steps to reproduce.
+      placeholder: |
+        1. Run `pnpm cli validate ...`
+        2. Observe exit code / output
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Node.js version, OS, pnpm version, and `pnpm cli doctor` sandbox mode (`static-only` or container runtime).
+    validations:
+      required: true

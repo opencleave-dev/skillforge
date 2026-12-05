@@ -1,0 +1,19 @@
+name: Feature Request
+description: Propose a new adapter, validation rule, benchmark suite, or exporter target.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: What workflow or capability gap does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Design
+      description: Schema changes, adapter interfaces, security boundaries, and verification criteria.
+    validations:
+      required: true

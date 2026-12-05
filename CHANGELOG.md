@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-05
+
+### Added
+
+- **Ed25519 Cryptographic Package Signing (`@skillforge/core`, API, CLI, Web UI)**: Browser-safe WebCrypto Ed25519 keypair generation (`generateSigningKeyPair`), detached `.skillpack.zip` attestation (`SIGNATURE.ed25519.json` over `CHECKSUMS.sha256` with SPKI SHA-256 fingerprints), strict signature/tamper/key-mismatch rejection on unpack (`verifyAndUnpackSkillArchive`), ephemeral dev key signing UI inside `ExportModal`, signature status display in `ImportView`, `POST /api/keys/ephemeral`, and CLI commands `keygen` and `verify`.
+- **Live Async Model Adapters & Evaluation Trends (`@skillforge/core`, `@skillforge/worker`, `@skillforge/db`, Web UI)**: `OpenAICompatibleAdapter` and `GeminiAdapter` behind strict env-var gating (`SKILLFORGE_LLM_PROVIDER`, `SKILLFORGE_LLM_API_KEY`, `SKILLFORGE_LLM_MODEL`) with request timeouts and output character caps inside `evaluateSkillPackageAsync` (`eval-config/2.0.0`), plus `GET /api/evaluations/trends` and SVG `EvaluationTrendChart` in `EvalLabView`.
+- **PostgreSQL Persistence Path (`@skillforge/db`)**: `PostgresSkillStore` (`pg@8.23.1`) implementing `AsyncSkillStore` with parameterized SQL queries, `POSTGRES_MIGRATIONS`, transactional `upsertSkill`, and `createAsyncSkillStoreFromEnv()` auto-selecting PostgreSQL via `DATABASE_URL` with zero-config `SqliteSkillStore` fallback.
+- **Transitive Lockfiles & Contract Playground (`@skillforge/core`, API, CLI, Web UI)**: Deterministic `skillforge.lock.json` dependency closure resolver (`resolveSkillLockfile`) detecting cycles/version conflicts and computing effective privilege ceilings (`GET /api/skills/:id/lock`, CLI `lock`, UI resolver in `ExportModal` and `DependencyGraphView`), plus interactive **Live Input Contract Playground** in `StudioView` (`POST /api/skills/:id/contract-test`, `testSkillInputContract`, `generateSampleContractInput`).
+
 ## [0.1.0] - 2026-12-05
 
 ### Added

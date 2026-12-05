@@ -34,7 +34,13 @@ schemas/input.schema.json  # Extracted input contract JSON Schema
 schemas/output.schema.json # Extracted output contract JSON Schema
 tests/eval-cases.json      # Packaged deterministic test suite
 CHECKSUMS.sha256           # Sorted SHA-256 digests verified on unpack/re-import
+SIGNATURE.ed25519.json     # Optional WebCrypto Ed25519 detached signature over CHECKSUMS.sha256
 ```
+
+## Ed25519 Provenance Signatures & Lockfiles
+
+- **Archive Signing (`SIGNATURE.ed25519.json`)**: Generated when passing `--sign <privateKey.pem>` to `skillforge pack` or signing in `ExportModal`. Embeds `{ algorithm: "Ed25519", signedFile: "CHECKSUMS.sha256", fingerprint, publicKeyPem, signatureBase64, signedAt }`. Verification (`skillforge verify --pubkey <publicKey.pem>`) fails if the signature is invalid, missing when a trusted key is required, or issued by a different keypair.
+- **Transitive Dependency Lockfiles (`skillforge.lock.json`)**: Emitted by `skillforge lock` or `GET /api/skills/:id/lock`, pinning resolved versions, canonical manifest SHA-256 digests, cumulative tool requirements, maximum effective risk, and cycle/conflict checks across the full transitive dependency closure.
 
 ## Interoperable Export Targets
 

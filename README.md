@@ -22,11 +22,11 @@ SkillForge is an open-source, model-independent operating system for discovering
 
 - **Verified Skills Marketplace**: Search, filter by category (`workflow`, `languages`, `devops`, `testing`, `docs`, `security`, `git`, `meta-skills`), risk tier, and runtime target, compare two skills side-by-side, inspect permission envelopes, and sort by evaluation dimensions (never by GitHub stars alone). Ships with 10 clearly labeled `Demo Fixture` skills.
 - **Zero-Execution Static Import & Analysis**: Import public GitHub repositories (`github.com`), local project folders, `.zip` / `.skillpack.zip` archives, or the bundled `fixtures/sample-repo` project. Parses `SKILL.md`, `AGENTS.md`, `CLAUDE.md`, `.cursorrules`/`.mdc`, and `skillforge.json` statically—**never executing imported scripts**.
-- **Authoring Studio & Version Diffing**: Edit metadata, SemVer bumps (`+patch`, `+minor`, `+major`), runtime compatibility targets, markdown instructions, JSON Schema input/output contracts, required tools, dependencies, granular permissions, and deterministic test cases with immutable SQLite version snapshots and line-by-line diffs.
+- **Authoring Studio & Version Diffing**: Edit metadata, SemVer bumps (`+patch`, `+minor`, `+major`), runtime compatibility targets, markdown instructions, JSON Schema input/output contracts, test payloads live in the **Contract Playground**, required tools, dependencies, granular permissions, and deterministic test cases with immutable version snapshots and line-by-line diffs.
 - **Validation & Security Engine**: Enforces the published [SkillForge Package JSON Schema (v1.0.0)](packages/core/schemas/skillforge-package.schema.json), strict SemVer ranges, path-traversal / Zip-Slip prevention, permission consistency checks, and untrusted instruction linting (prompt injection, remote pipe execution, secret harvesting, Unicode bidi spoofing).
-- **Evaluation Laboratory (Worker-Isolated)**: Runs deterministic benchmarks (`core-skill-quality@1.2.0`, `security-adversarial@1.1.0`) inside an isolated child-process worker (`@skillforge/worker`) with transparent score breakdowns, radar profiles, runtime compatibility matrices, and explicit `Confidence & Limitations` disclosures.
-- **Dependency & Risk Graph**: Interactive SVG graph of skill-to-skill and skill-to-tool dependencies detecting cycles, missing packages, SemVer incompatibilities, and transitive privilege escalations.
-- **Portable Packaging & Multi-Target CLI**: Pack checksummed `.skillpack.zip` bundles (`CHECKSUMS.sha256`), verify integrity on re-import, and export to `skillforge`, `skill-md`, `agents-md`, `cursor` (`.mdc`), and `mcp` formats via UI or CLI (`validate`, `inspect`, `test`, `pack`, `export`, `import`, `graph`, `doctor`).
+- **Evaluation Laboratory (Worker-Isolated)**: Runs deterministic benchmarks (`core-skill-quality@1.2.0`, `security-adversarial@1.1.0`, `eval-config/2.0.0`) inside an isolated child-process worker (`@skillforge/worker`) with transparent score breakdowns, radar profiles, **Evaluation History Trend** charts, runtime compatibility matrices, optional env-gated LLM adapters (`OpenAICompatibleAdapter`, `GeminiAdapter`), and explicit `Confidence & Limitations` disclosures.
+- **Dependency & Risk Graph**: Interactive SVG graph of skill-to-skill and skill-to-tool dependencies detecting cycles, missing packages, SemVer incompatibilities, and transitive privilege escalations, with one-click **`skillforge.lock.json`** resolution.
+- **Signed Packaging & Multi-Target CLI**: Pack checksummed `.skillpack.zip` bundles (`CHECKSUMS.sha256`), sign and verify with **WebCrypto Ed25519 attestations (`SIGNATURE.ed25519.json`)**, generate transitive dependency lockfiles (`skillforge.lock.json`), and export to `skillforge`, `skill-md`, `agents-md`, `cursor` (`.mdc`), and `mcp` formats via UI or CLI (`validate`, `inspect`, `test`, `keygen`, `pack`, `verify`, `lock`, `export`, `import`, `diff`, `graph`, `doctor`).
 
 ![SkillForge Evaluation Lab](docs/screenshots/eval-lab.png)
 
@@ -36,16 +36,16 @@ SkillForge is an open-source, model-independent operating system for discovering
 
 SkillForge uses a typed TypeScript `pnpm` monorepo separating domain logic, storage, isolated evaluation workers, HTTP API, CLI, and web UI:
 
-| Package / App        | Responsibility                                                                                                                                                        | Key Entry                                                        |
-| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| `@skillforge/core`   | Browser-safe domain engine, JSON Schema, validators, static analyzers, graph engine, deterministic evaluator, packager, sandbox policy, and Node FS/sandbox adapters  | [`packages/core/src/index.ts`](packages/core/src/index.ts)       |
-| `@skillforge/db`     | Embedded relational store on Node's built-in `node:sqlite` (`DatabaseSync`) storing skills, version snapshots, dependencies, benchmarks, evaluation runs, and imports | [`packages/db/src/store.ts`](packages/db/src/store.ts)           |
-| `@skillforge/worker` | Separate OS child-process evaluation boundary (`child_process.fork`) with `SIGKILL` timeout enforcement and container runtime detection                               | [`packages/worker/src/client.ts`](packages/worker/src/client.ts) |
-| `@skillforge/server` | Hono typed REST API with Zod payload validation, SSRF-protected GitHub importer, and static web host                                                                  | [`apps/server/src/app.ts`](apps/server/src/app.ts)               |
-| `@skillforge/cli`    | Standalone `skillforge` CLI (`validate`, `inspect`, `test`, `pack`, `export`, `import`, `graph`, `doctor`)                                                            | [`apps/cli/src/cli.ts`](apps/cli/src/cli.ts)                     |
-| `@skillforge/web`    | React 19 + Vite 8 + Tailwind CSS v4 workstation UI with Dark Foundry and Light Blueprint themes                                                                       | [`apps/web/src/App.tsx`](apps/web/src/App.tsx)                   |
+| Package / App        | Responsibility                                                                                                                                                                                    | Key Entry                                                        |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `@skillforge/core`   | Browser-safe domain engine, JSON Schema, validators, static analyzers, graph engine, deterministic + async LLM evaluator, Ed25519 signing, lockfiles, packager, sandbox policy, and Node adapters | [`packages/core/src/index.ts`](packages/core/src/index.ts)       |
+| `@skillforge/db`     | Relational store supporting embedded `node:sqlite` (`DatabaseSync`) by default and PostgreSQL (`pg`) via `DATABASE_URL` with version snapshots, trends, benchmarks, and imports                   | [`packages/db/src/store.ts`](packages/db/src/store.ts)           |
+| `@skillforge/worker` | Separate OS child-process evaluation boundary (`child_process.fork`) with `SIGKILL` timeout enforcement and container runtime detection                                                           | [`packages/worker/src/client.ts`](packages/worker/src/client.ts) |
+| `@skillforge/server` | Hono typed REST API with Zod payload validation, SSRF-protected GitHub importer, ephemeral dev keygen/signing/lock endpoints, and static web host                                                 | [`apps/server/src/app.ts`](apps/server/src/app.ts)               |
+| `@skillforge/cli`    | Standalone `skillforge` CLI (`validate`, `inspect`, `test`, `keygen`, `pack`, `verify`, `lock`, `export`, `import`, `diff`, `graph`, `doctor`)                                                    | [`apps/cli/src/cli.ts`](apps/cli/src/cli.ts)                     |
+| `@skillforge/web`    | React 19 + Vite 8 + Tailwind CSS v4 workstation UI with Dark Foundry & Light Blueprint themes, Contract Playground, Trend Charts, and Ed25519 Signing                                             | [`apps/web/src/App.tsx`](apps/web/src/App.tsx)                   |
 
-See [docs/architecture.md](docs/architecture.md) and [docs/decisions/](docs/decisions/0001-monorepo-and-sqlite.md) for architectural details.
+See [docs/architecture.md](docs/architecture.md), [docs/V2_PLAN.md](docs/V2_PLAN.md), and [docs/decisions/](docs/decisions/0001-monorepo-and-sqlite.md) for architectural details.
 
 ## Package Format (`skillforge/v1`)
 
@@ -94,7 +94,10 @@ pnpm cli doctor
 pnpm cli validate fixtures/sample-repo/SKILL.md --strict
 pnpm cli inspect pr-review-gatekeeper
 pnpm cli test pr-review-gatekeeper --benchmark core-skill-quality --seed 42
-pnpm cli pack pr-review-gatekeeper --out ./tmp/pr-review.skillpack.zip
+pnpm cli keygen --out-dir ./tmp/keys --prefix release
+pnpm cli pack pr-review-gatekeeper --sign ./tmp/keys/release.key.pem --out ./tmp/pr-review.skillpack.zip
+pnpm cli verify ./tmp/pr-review.skillpack.zip --pubkey ./tmp/keys/release.pub.pem
+pnpm cli lock pr-review-gatekeeper --out ./tmp/skillforge.lock.json
 pnpm cli export pr-review-gatekeeper --target cursor --out ./tmp/exports
 pnpm cli diff pr-review-gatekeeper fixtures/sample-repo/SKILL.md
 pnpm cli import fixtures/sample-repo
@@ -116,28 +119,31 @@ pnpm test:e2e       # Playwright browser E2E journey & screenshot verification
 
 Copy `.env.example` to `.env` only when overriding defaults locally (never commit `.env`):
 
-| Variable                  | Default                | Purpose                                                                    |
-| ------------------------- | ---------------------- | -------------------------------------------------------------------------- |
-| `PORT`                    | `4310`                 | HTTP server port                                                           |
-| `HOST`                    | `127.0.0.1`            | Bind address                                                               |
-| `SKILLFORGE_DB_PATH`      | `./data/skillforge.db` | SQLite database file path                                                  |
-| `SKILLFORGE_SEED_DEMO`    | `true`                 | Seed 10 demo skills and 2 benchmarks when DB is empty                      |
-| `SKILLFORGE_SANDBOX_MODE` | `auto`                 | `auto`, `static-only`, or `container`                                      |
-| `GITHUB_TOKEN`            | unset                  | Optional token increasing GitHub REST rate limits for public repos         |
-| `SKILLFORGE_LLM_PROVIDER` | `deterministic`        | Optional live adapter (`deterministic` \| `openai-compatible` \| `gemini`) |
-| `SKILLFORGE_LLM_API_KEY`  | unset                  | Required only when an external LLM adapter is enabled                      |
+| Variable                  | Default                | Purpose                                                                             |
+| ------------------------- | ---------------------- | ----------------------------------------------------------------------------------- |
+| `PORT`                    | `4310`                 | HTTP server port                                                                    |
+| `HOST`                    | `127.0.0.1`            | Bind address                                                                        |
+| `SKILLFORGE_DB_PATH`      | `./data/skillforge.db` | SQLite database file path (when `DATABASE_URL` is unset)                            |
+| `DATABASE_URL`            | unset                  | Optional PostgreSQL connection string (`postgresql://...`) for `PostgresSkillStore` |
+| `SKILLFORGE_SEED_DEMO`    | `true`                 | Seed 10 demo skills and 2 benchmarks when DB is empty                               |
+| `SKILLFORGE_SANDBOX_MODE` | `auto`                 | `auto`, `static-only`, or `container`                                               |
+| `GITHUB_TOKEN`            | unset                  | Optional token increasing GitHub REST rate limits for public repos                  |
+| `SKILLFORGE_LLM_PROVIDER` | `deterministic`        | Optional live adapter (`deterministic` \| `openai-compatible` \| `gemini`)          |
+| `SKILLFORGE_LLM_MODEL`    | unset                  | Model identifier used by configured LLM adapter                                     |
+| `SKILLFORGE_LLM_API_KEY`  | unset                  | Required only when an external LLM adapter is enabled                               |
+| `SKILLFORGE_LLM_BASE_URL` | unset                  | Optional custom base URL for OpenAI-compatible or Gemini gateways                   |
 
 ## Known Limitations
 
-- **Deterministic Evaluation Scope**: Without a configured external LLM key (`SKILLFORGE_LLM_PROVIDER=deterministic`), evaluations measure JSON Schema contract alignment, deterministic perturbation stability, permission consistency, static security lints, and declared test assertions rather than live external LLM inference.
+- **Deterministic Evaluation Default**: Without an explicit external LLM key (`SKILLFORGE_LLM_PROVIDER` + `SKILLFORGE_LLM_API_KEY`), evaluations run deterministically without fabricating AI calls; live adapter runs require explicit user environment configuration and are verified offline in CI with mocked HTTP transports.
 - **Host Container Availability**: On hosts without Docker or Podman (including standard Windows workstations without Docker Desktop running), SkillForge enforces `static-only` mode and refuses to run untrusted scripts on the host.
-- **Single-Node SQLite Store**: Default persistence targets local/team single-node usage via `node:sqlite`; a PostgreSQL store adapter can implement `SkillStore` (`packages/db/src/store.ts`) when multi-writer horizontal scaling is required.
+- **PostgreSQL Verification Scope**: `PostgresSkillStore` uses parameterized `pg` queries tested end-to-end against an in-process transactional `PgPoolLike` harness in CI when a managed PostgreSQL instance is not provisioned.
 
 ## Roadmap
 
-1. Live LLM evaluation connector execution behind explicit per-run budget caps and API key opt-in.
-2. Signed provenance attestations (Sigstore / Cosign or Ed25519 keypairs) inside `.skillpack.zip` bundles.
-3. PostgreSQL `SkillStore` backend and multi-tenant registry publishing workflow.
+1. Sigstore / OIDC keyless transparency log (Rekor) integration alongside local Ed25519 release signing.
+2. Multi-workspace RBAC & shared remote registry synchronization on top of `PostgresSkillStore`.
+3. Per-token USD cost accounting and prompt-regression diffing for configured live LLM evaluation runs.
 
 ## Contributing
 

@@ -5,10 +5,10 @@ Welcome to **SkillForge** (_"Build, test, and ship agent skills like software."_
 ## Workspace Map
 
 - `packages/core` (`@skillforge/core`): Pure browser-safe domain logic (`src/index.ts`) and Node FS/sandbox adapters (`src/node.ts`). Official manifest JSON Schema lives at `packages/core/schemas/skillforge-package.schema.json`.
-- `packages/db` (`@skillforge/db`): Embedded SQLite store using built-in `node:sqlite` (`DatabaseSync`).
-- `packages/worker` (`@skillforge/worker`): Isolated `child_process.fork` evaluation boundary.
+- `packages/db` (`@skillforge/db`): Embedded SQLite store using built-in `node:sqlite` (`DatabaseSync`), plus optional `PostgresSkillStore` (`pg`) selected when `DATABASE_URL` is configured.
+- `packages/worker` (`@skillforge/worker`): Isolated `child_process.fork` evaluation boundary supporting deterministic built-in and env-gated LLM adapters.
 - `apps/server` (`@skillforge/server`): Hono REST API + static web host.
-- `apps/cli` (`@skillforge/cli`): `skillforge` CLI (`validate`, `inspect`, `test`, `pack`, `export`, `import`, `graph`, `doctor`).
+- `apps/cli` (`@skillforge/cli`): `skillforge` CLI (`validate`, `inspect`, `test`, `keygen`, `pack`, `verify`, `lock`, `export`, `import`, `diff`, `graph`, `doctor`).
 - `apps/web` (`@skillforge/web`): React 19 + Vite 8 + Tailwind CSS v4 dashboard.
 - `fixtures/`: Bundled `sample-repo` and `adversarial` security test fixtures.
 

@@ -96,7 +96,9 @@ async function main() {
     // 1. Marketplace initial load
     await page.goto(baseUrl, { waitUntil: "networkidle" });
     await page.getByText("PR Review Gatekeeper").waitFor({ state: "visible" });
-    await page.getByText(/Static-Only Mode/i).waitFor({ state: "visible" });
+    await page
+      .getByText(/Static-Only Mode|Sandbox: (docker|podman)/i)
+      .waitFor({ state: "visible" });
 
     // Verify search filter
     await page.getByLabel("Search skills").fill("ssrf");

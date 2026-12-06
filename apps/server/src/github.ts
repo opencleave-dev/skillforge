@@ -100,7 +100,7 @@ export async function fetchPublicGitHubRepoFiles(
   const maxFiles = options.maxFiles ?? 30;
   const headers: Record<string, string> = {
     Accept: "application/vnd.github+json",
-    "User-Agent": "SkillForge-Static-Importer/0.2.0",
+    "User-Agent": "SkillForge-Static-Importer/0.3.0",
   };
   const token = options.token ?? process.env.GITHUB_TOKEN;
   if (token && token.trim().length > 0) {
@@ -164,7 +164,7 @@ export async function fetchPublicGitHubRepoFiles(
       .join("/");
     const rawUrl = `https://raw.githubusercontent.com/${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.repo)}/${encodeURIComponent(defaultBranch)}/${encodedPath}`;
     const blobResp = await fetchFn(rawUrl, {
-      headers: { "User-Agent": "SkillForge-Static-Importer/0.2.0" },
+      headers: { "User-Agent": "SkillForge-Static-Importer/0.3.0" },
       signal: AbortSignal.timeout(8000),
     });
     if (!blobResp.ok) continue;

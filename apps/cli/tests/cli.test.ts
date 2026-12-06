@@ -236,4 +236,125 @@ describe("@skillforge/cli commands", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   }, 30000);
+
+  it("supports V3 policy, test --out/--baseline, eval-diff, signed bundle --verify, and sbom commands", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "skillforge-cli-v3-"));
+    try {
+      const eval1Path = path.join(tmpDir, "eval-base.json");
+      const eval2Path = path.join(tmpDir, "eval-curr.json");
+
+      const t1 = await runCli([
+        "test",
+        "pr-review-gatekeeper",
+        "--seed",
+        "42",
+        "--out",
+        eval1Path,
+        "--json",
+      ]);
+      expect(t1.exitCode).toBe(0);
+      expect(fs.existsSync(eval1Path)).toBe(true);
+
+      const t2 = await runCli([
+        "test",
+        "pr-review-gatekeeper",
+        "--seed",
+        "7",
+        "--baseline",
+        eval1Path,
+        "--fail-on-regression",
+        "--out",
+        eval2Path,
+        "--json",
+      ]);
+      expect(t2.exitCode).toBe(0);
+
+      const diffRes = await runCli([
+        "eval-diff",
+        eval1Path,
+        eval2Path,
+        "--fail-on-regression",
+        "--json",
+      ]);
+      expect(diffRes.exitCode).toBe(0);
+      const diffJson = JSON.parse(diffRes.stdout) as { regressionDetected: boolean };
+      expect(diffJson.regressionDetected).toBe(false);
+
+      const policyPass = await runCli([
+        "policy",
+        "container-hardening-audit",
+        "--profile",
+        "strict-enterprise",
+        "--signed",
+        "--json",
+      ]);
+      expect(policyPass.exitCode).toBe(0);
+
+      const policyStandardPass = await runCli([
+        "policy",
+        "pr-review-gatekeeper",
+        "--profile",
+        "standard-team",
+        "--eval",
+        eval1Path,
+        "--json",
+      ]);
+      expect(policyStandardPass.exitCode).toBe(0);
+
+      const policyFail = await runCli([
+        "policy",
+        "fixtures/adversarial/network-mismatch.skillforge.json",
+        "--profile",
+        "strict-enterprise",
+        "--json",
+      ]);
+      expect(policyFail.exitCode).toBe(1);
+
+      const keygen = await runCli(["keygen", "--out-dir", tmpDir, "--prefix", "v3", "--json"]);
+      expect(keygen.exitCode).toBe(0);
+      const keys = JSON.parse(keygen.stdout) as { privateKeyPath: string; publicKeyPath: string };
+
+      const bundlePath = path.join(tmpDir, "release.skillbundle.json");
+      const bundleCreate = await runCli([
+        "bundle",
+        "pr-review-gatekeeper",
+        "--sign",
+        keys.privateKeyPath,
+        "--workspace",
+        "prod",
+        "--out",
+        bundlePath,
+      ]);
+      expect(bundleCreate.exitCode).toBe(0);
+      expect(fs.existsSync(bundlePath)).toBe(true);
+
+      const bundleVerify = await runCli([
+        "bundle",
+        bundlePath,
+        "--verify",
+        "--pubkey",
+        keys.publicKeyPath,
+        "--json",
+      ]);
+      expect(bundleVerify.exitCode).toBe(0);
+      const bvJson = JSON.parse(bundleVerify.stdout) as {
+        valid: boolean;
+        signatureVerified: boolean;
+      };
+      expect(bvJson.valid).toBe(true);
+      expect(bvJson.signatureVerified).toBe(true);
+
+      const sbomPath = path.join(tmpDir, "workspace.sbom.json");
+      const sbomRes = await runCli(["sbom", "--workspace", "prod", "--out", sbomPath, "--json"]);
+      expect(sbomRes.exitCode).toBe(0);
+      const sbomJson = JSON.parse(fs.readFileSync(sbomPath, "utf8")) as {
+        sbomFormat: string;
+        totalSkills: number;
+      };
+      expect(sbomJson.sbomFormat).toBe("skillforge-sbom/v1");
+      expect(sbomJson.totalSkills).toBe(10);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }, 45000);
 });

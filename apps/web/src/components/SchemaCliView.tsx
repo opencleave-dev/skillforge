@@ -41,7 +41,23 @@ const CLI_EXAMPLES = [
     cmd: "pnpm cli diff pr-review-gatekeeper fixtures/sample-repo/SKILL.md",
   },
   {
-    title: "Check host container sandbox posture",
+    title: "Check skill against strict-enterprise governance policy",
+    cmd: "pnpm cli policy pr-review-gatekeeper --profile strict-enterprise --signed",
+  },
+  {
+    title: "Compare baseline vs current evaluation runs for regressions",
+    cmd: "pnpm cli eval-diff ./tmp/baseline.eval.json ./tmp/current.eval.json --fail-on-regression",
+  },
+  {
+    title: "Build a signed transitive .skillbundle.json with in-toto provenance",
+    cmd: "pnpm cli bundle pr-review-gatekeeper --sign ./keys/skillforge-signing.key.pem --out ./dist/release.skillbundle.json",
+  },
+  {
+    title: "Emit Workspace Skill & Tool Inventory SBOM",
+    cmd: "pnpm cli sbom --workspace default --out ./dist/skillforge.sbom.json",
+  },
+  {
+    title: "Check host container sandbox, DB driver & adapter posture",
     cmd: "pnpm cli doctor",
   },
 ];

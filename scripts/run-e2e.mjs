@@ -105,9 +105,12 @@ async function main() {
     await page.getByText("Secrets & SSRF Static Guard").waitFor({ state: "visible" });
     await page.getByLabel("Search skills").fill("");
 
-    // Select a skill to inspect in side panel & capture Marketplace screenshot
+    // Select a skill to inspect in side panel & check V3 Workspace SBOM
     await page.getByRole("button", { name: "PR Review Gatekeeper" }).click();
     await page.getByText("Permissions & Tool Contract").waitFor({ state: "visible" });
+    await page.getByRole("button", { name: "Workspace SBOM" }).click();
+    await page.getByText(/skillforge-sbom\/v1/i).waitFor({ state: "visible" });
+    await page.getByLabel("Close SBOM modal").click();
     await page.evaluate(() => window.scrollTo(0, 0));
     await page.screenshot({
       path: path.join(screenshotsDir, "marketplace.png"),
@@ -150,14 +153,19 @@ async function main() {
       .waitFor({ state: "visible" });
     await page.getByRole("button", { name: "Resolve Lockfile" }).click();
     await page.getByText(/"lockfileVersion": "1\.0\.0"/i).waitFor({ state: "visible" });
+    await page.getByRole("button", { name: "Build Release Bundle" }).click();
+    await page.getByRole("button", { name: "Verify Bundle" }).click();
+    await page.getByText(/Bundle Verification: PASSED/i).waitFor({ state: "visible" });
     await page.getByLabel("Close export modal").click();
 
-    // 4. Evaluation Lab + Trends
+    // 4. Evaluation Lab + Trends + Policy Gate + Regression Diff
     await page.getByRole("button", { name: /Evaluation Lab/i }).click();
     await page.getByRole("button", { name: /Run Benchmark Evaluation/i }).click();
     await page.getByText(/worker PID \d+/i).waitFor({ state: "visible" });
     await page.getByText(/Transparent Score Breakdown/i).waitFor({ state: "visible" });
     await page.getByText(/Evaluation History Trend/i).waitFor({ state: "visible" });
+    await page.getByRole("button", { name: "Run Policy Gate" }).click();
+    await page.getByText(/POLICY (PASSED|FAILED)/i).waitFor({ state: "visible" });
     await page.getByText(/Model\/Runtime Compatibility Matrix/i).waitFor({
       state: "visible",
     });
@@ -184,6 +192,15 @@ async function main() {
     await page.getByText("Published Package JSON Schema (v1.0.0)").waitFor({ state: "visible" });
     await page.getByRole("button", { name: /Probe: path-traversal/i }).click();
     await page.getByText(/PATH_TRAVERSAL_RISK/i).waitFor({ state: "visible" });
+
+    // 7. V3 Workspace Switcher (create staging -> verify isolated empty catalog -> switch back to default)
+    await page.getByRole("button", { name: /Marketplace/i }).click();
+    await page.getByLabel("Create workspace").click();
+    await page.getByLabel("New workspace slug").fill("staging");
+    await page.getByRole("button", { name: "Create", exact: true }).click();
+    await page.getByText("No matching skills found").waitFor({ state: "visible" });
+    await page.getByLabel("Active workspace").selectOption("default");
+    await page.getByText("PR Review Gatekeeper").waitFor({ state: "visible" });
 
     if (pageErrors.length > 0 || consoleErrors.length > 0) {
       throw new Error(

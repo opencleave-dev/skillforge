@@ -1,9 +1,12 @@
 import { useEffect, useState } from "react";
 import type {
   BenchmarkSuite,
+  EvaluationRegressionReport,
   EvaluationReport,
   EvaluationTrendPoint,
   ModelAdapterInfo,
+  PolicyEvaluationResult,
+  PolicyProfileId,
   SandboxStatus,
   SkillCatalogRecord,
 } from "@skillforge/core";
@@ -11,7 +14,9 @@ import {
   CheckCircle2,
   Cpu,
   FlaskConical,
+  GitCompare,
   Play,
+  Shield,
   ShieldAlert,
   TrendingUp,
   XCircle,
@@ -38,6 +43,9 @@ export function EvalLabView({
   const [adapterMode, setAdapterMode] = useState<"deterministic" | "llm">("deterministic");
   const [suites, setSuites] = useState<BenchmarkSuite[]>([]);
   const [trends, setTrends] = useState<EvaluationTrendPoint[]>([]);
+  const [regression, setRegression] = useState<EvaluationRegressionReport | null>(null);
+  const [policyProfile, setPolicyProfile] = useState<PolicyProfileId>("standard-team");
+  const [policyResult, setPolicyResult] = useState<PolicyEvaluationResult | null>(null);
   const [report, setReport] = useState<EvaluationReport | null>(
     () =>
       skills.find((s) => s.skill.id === (initialSkillId ?? skills[0]?.skill.id))
@@ -67,10 +75,15 @@ export function EvalLabView({
 
   useEffect(() => {
     if (!skillId) return;
+    setPolicyResult(null);
     api
       .getEvaluationTrends(skillId)
       .then((res) => setTrends(res.trends))
       .catch(() => {});
+    api
+      .getRegressions(skillId)
+      .then((res) => setRegression(res.comparison))
+      .catch(() => setRegression(null));
   }, [skillId]);
 
   const llmAdapter = modelAdapters.find((m) => m.mode === "llm-configured" && m.configured);
@@ -84,6 +97,20 @@ export function EvalLabView({
         )
       : null;
 
+  async function runPolicyGate() {
+    if (!skillId) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.checkPolicy(skillId, { profileId: policyProfile });
+      setPolicyResult(res.policyResult);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Policy check failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function runEval() {
     if (!skillId) return;
     setBusy(true);
@@ -92,8 +119,12 @@ export function EvalLabView({
       const res = await api.evaluateSkill(skillId, { benchmarkId, seed, adapterMode });
       setReport(res.report);
       setWorkerPid(res.workerPid);
-      const tRes = await api.getEvaluationTrends(skillId);
+      const [tRes, rRes] = await Promise.all([
+        api.getEvaluationTrends(skillId),
+        api.getRegressions(skillId),
+      ]);
       setTrends(tRes.trends);
+      setRegression(rRes.comparison);
       await onEvaluated();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Evaluation failed");
@@ -259,6 +290,12 @@ export function EvalLabView({
                 <span className="text-xs sf-muted ml-1.5">
                   / 100 Composite ({report.metrics.latencyMs}ms)
                 </span>
+                {report.usage && (
+                  <div className="text-[11px] font-mono sf-muted mt-1">
+                    {report.usage.totalTokens} tokens • ${report.usage.estimatedCostUsd.toFixed(6)}{" "}
+                    ({report.usage.costMethod})
+                  </div>
+                )}
               </div>
             </div>
 
@@ -333,6 +370,137 @@ export function EvalLabView({
                 </span>
               </div>
               <EvaluationTrendChart points={trends} />
+            </div>
+          </div>
+
+          {/* Governance Policy Gate + Run Regression Diff */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <div className="lg:col-span-6 sf-panel rounded-xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold flex items-center gap-1.5">
+                  <Shield className="w-3.5 h-3.5 text-cyan-400" />
+                  Governance Policy Gate
+                </h3>
+                <div className="flex items-center gap-2">
+                  <select
+                    value={policyProfile}
+                    onChange={(e) => setPolicyProfile(e.target.value as PolicyProfileId)}
+                    aria-label="Policy compliance profile"
+                    className="sf-inset rounded-lg px-2 py-1 text-xs font-mono"
+                  >
+                    <option value="strict-enterprise">strict-enterprise</option>
+                    <option value="standard-team">standard-team</option>
+                    <option value="permissive-oss">permissive-oss</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={runPolicyGate}
+                    disabled={busy || !skillId}
+                    className="px-3 py-1 rounded-lg text-xs font-medium bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 hover:bg-cyan-500/30"
+                  >
+                    Run Policy Gate
+                  </button>
+                </div>
+              </div>
+              {policyResult ? (
+                <div className="space-y-2 text-xs">
+                  <div
+                    className={`rounded-lg px-3 py-2 border font-mono flex items-center justify-between ${
+                      policyResult.passed
+                        ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                        : "border-rose-500/40 bg-rose-500/10 text-rose-300"
+                    }`}
+                  >
+                    <span>
+                      POLICY {policyResult.passed ? "PASSED" : "FAILED"} ({policyResult.profileId})
+                    </span>
+                    <span>score={policyResult.score}/100</span>
+                  </div>
+                  {policyResult.findings.map((f, idx) => (
+                    <div key={idx} className="sf-inset rounded-lg p-2.5 space-y-0.5">
+                      <div className="font-mono text-[11px] flex items-center justify-between">
+                        <span
+                          className={f.severity === "error" ? "text-rose-400" : "text-amber-400"}
+                        >
+                          [{f.severity.toUpperCase()}] {f.ruleId}
+                        </span>
+                      </div>
+                      <div>{f.message}</div>
+                      <div className="text-[11px] sf-muted">Fix: {f.remediation}</div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs sf-muted">
+                  Validate risk caps, licenses, security coverage, DAG acyclicity, and score
+                  thresholds against an enterprise release policy.
+                </p>
+              )}
+            </div>
+
+            <div className="lg:col-span-6 sf-panel rounded-xl p-4 space-y-2.5">
+              <div className="flex items-center justify-between text-xs font-semibold">
+                <span className="flex items-center gap-1.5">
+                  <GitCompare className="w-3.5 h-3.5 text-amber-400" />
+                  Regression Diff (Latest vs Previous)
+                </span>
+                {regression && (
+                  <span
+                    className={`font-mono text-[10px] px-2 py-0.5 rounded border ${
+                      regression.regressionDetected
+                        ? "border-rose-500/40 bg-rose-500/10 text-rose-300"
+                        : "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                    }`}
+                  >
+                    {regression.regressionDetected ? "REGRESSION" : "CLEAN"}
+                  </span>
+                )}
+              </div>
+              {regression ? (
+                <div className="space-y-2 text-xs">
+                  <div className="grid grid-cols-4 gap-2 font-mono text-[11px]">
+                    <div className="sf-inset rounded p-2">
+                      <div className="sf-muted text-[10px]">Composite</div>
+                      <div>
+                        {regression.compositeDelta >= 0
+                          ? `+${regression.compositeDelta}`
+                          : regression.compositeDelta}
+                      </div>
+                    </div>
+                    <div className="sf-inset rounded p-2">
+                      <div className="sf-muted text-[10px]">Safety</div>
+                      <div>
+                        {regression.safetyDelta >= 0
+                          ? `+${regression.safetyDelta}`
+                          : regression.safetyDelta}
+                      </div>
+                    </div>
+                    <div className="sf-inset rounded p-2">
+                      <div className="sf-muted text-[10px]">Correct</div>
+                      <div>
+                        {regression.correctnessDelta >= 0
+                          ? `+${regression.correctnessDelta}`
+                          : regression.correctnessDelta}
+                      </div>
+                    </div>
+                    <div className="sf-inset rounded p-2">
+                      <div className="sf-muted text-[10px]">PassRate</div>
+                      <div>
+                        {regression.passRateDelta >= 0
+                          ? `+${regression.passRateDelta}`
+                          : regression.passRateDelta}
+                        %
+                      </div>
+                    </div>
+                  </div>
+                  <p className="text-[11px] sf-muted">{regression.summary}</p>
+                </div>
+              ) : (
+                <p className="text-xs sf-muted">
+                  Run a second benchmark evaluation on this skill to inspect cross-run score and
+                  case regression diffs.
+                </p>
+              )}
             </div>
           </div>
 

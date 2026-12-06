@@ -1,6 +1,6 @@
 {
   "name": "@skillforge/cli",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "SkillForge CLI for validating, inspecting, testing, packing, and exporting agent skills.",
   "type": "module",
   "bin": {

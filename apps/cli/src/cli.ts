@@ -5,11 +5,15 @@ import {
   SEEDED_DEMO_SKILLS,
   analyzeRepositoryFiles,
   buildDependencyGraph,
+  buildWorkspaceBundle,
+  compareEvaluationRuns,
   describeModelAdapters,
   detectFormatFromPath,
   diffSkillPackages,
+  evaluateSkillPolicy,
   exportSkillForTarget,
   generateSigningKeyPair,
+  generateWorkspaceSbom,
   packSkillPackage,
   parseAgentsOrClaudeMarkdown,
   parseCursorRules,
@@ -18,8 +22,12 @@ import {
   resolveSkillLockfile,
   validateSkillPackage,
   verifyAndUnpackSkillArchive,
+  verifyWorkspaceBundle,
+  type EvaluationReport,
   type ExportTarget,
+  type PolicyProfileId,
   type SkillPackage,
+  type WorkspaceReleaseBundle,
 } from "@skillforge/core";
 import { detectContainerRuntime, readSafeLocalDirectory } from "@skillforge/core/node";
 import { EvaluationWorkerClient } from "@skillforge/worker";
@@ -107,7 +115,7 @@ export function createCliProgram(
   program
     .name("skillforge")
     .description("Build, test, and ship agent skills like software.")
-    .version("0.2.0");
+    .version("0.3.0");
 
   program
     .command("validate <target>")
@@ -203,11 +211,22 @@ export function createCliProgram(
     .option("-b, --benchmark <id>", "Benchmark suite id", "core-skill-quality")
     .option("-s, --seed <number>", "Deterministic evaluation seed", "42")
     .option("-a, --adapter <mode>", "Evaluation adapter mode: deterministic|llm", "deterministic")
+    .option("-o, --out <reportJson>", "Write full evaluation report JSON to path")
+    .option("--baseline <reportJson>", "Compare against baseline evaluation report JSON")
+    .option("--fail-on-regression", "Exit 1 when baseline comparison shows regressions", false)
     .option("--json", "Emit JSON output", false)
     .action(
       async (
         target: string,
-        opts: { benchmark: string; seed: string; adapter: string; json: boolean },
+        opts: {
+          benchmark: string;
+          seed: string;
+          adapter: string;
+          out?: string;
+          baseline?: string;
+          failOnRegression: boolean;
+          json: boolean;
+        },
       ) => {
         const loaded = await loadSkillFromTarget(target);
         const worker = new EvaluationWorkerClient();
@@ -223,8 +242,21 @@ export function createCliProgram(
           adapterMode,
         });
 
+        const comparison = opts.baseline
+          ? compareEvaluationRuns(
+              JSON.parse(fs.readFileSync(path.resolve(opts.baseline), "utf8")) as EvaluationReport,
+              report,
+            )
+          : undefined;
+
+        if (opts.out) {
+          const outPath = path.resolve(opts.out);
+          fs.mkdirSync(path.dirname(outPath), { recursive: true });
+          fs.writeFileSync(outPath, JSON.stringify(report, null, 2), "utf8");
+        }
+
         if (opts.json) {
-          out(JSON.stringify({ report, sandboxStatus, workerPid }, null, 2));
+          out(JSON.stringify({ report, sandboxStatus, workerPid, comparison }, null, 2));
         } else {
           out(
             `Evaluation: ${report.skillId}@${report.skillVersion} [${report.benchmarkId}@${report.benchmarkVersion}]`,
@@ -233,12 +265,203 @@ export function createCliProgram(
           out(
             `Scores:     Composite=${report.metrics.compositeScore} | PassRate=${report.metrics.passRate}% | Correctness=${report.metrics.correctness} | Safety=${report.metrics.safety} | Reliability=${report.metrics.reliability} | Latency=${report.metrics.latencyMs}ms`,
           );
+          if (report.usage) {
+            out(
+              `Usage:      ${report.usage.totalTokens} tokens | Est. Cost $${report.usage.estimatedCostUsd.toFixed(6)} (${report.usage.costMethod})`,
+            );
+          }
+          if (comparison) {
+            out(`Regression: ${comparison.summary}`);
+          }
           for (const c of report.caseResults) {
             out(`  ${c.passed ? "PASS" : "FAIL"} ${c.caseId}: ${c.name} — ${c.details}`);
           }
         }
-        if (report.metrics.passRate < 100) {
+        if (
+          report.metrics.passRate < 100 ||
+          (opts.failOnRegression && comparison?.regressionDetected)
+        ) {
           process.exitCode = 1;
+        }
+      },
+    );
+
+  program
+    .command("policy <target>")
+    .description("Check a skill against a SkillForge governance policy profile")
+    .option(
+      "-p, --profile <id>",
+      "Policy profile: strict-enterprise|standard-team|permissive-oss",
+      "standard-team",
+    )
+    .option("--signed", "Assert release archive carries a verified Ed25519 signature", false)
+    .option("--eval <reportJson>", "Optional evaluation report JSON to include in score gates")
+    .option("--json", "Emit JSON policy result", false)
+    .action(
+      async (
+        target: string,
+        opts: { profile: string; signed: boolean; eval?: string; json: boolean },
+      ) => {
+        const loaded = await loadSkillFromTarget(target);
+        const latestEvaluation = opts.eval
+          ? (JSON.parse(fs.readFileSync(path.resolve(opts.eval), "utf8")) as EvaluationReport)
+          : undefined;
+        const catalog = SEEDED_DEMO_SKILLS.some((s) => s.id === loaded.skill.id)
+          ? [...SEEDED_DEMO_SKILLS]
+          : [...SEEDED_DEMO_SKILLS, loaded.skill];
+        const graph = buildDependencyGraph(catalog);
+        const result = evaluateSkillPolicy(loaded.skill, opts.profile as PolicyProfileId, {
+          latestEvaluation,
+          dependencyGraph: graph,
+          archiveSigned: opts.signed ? true : undefined,
+        });
+        if (opts.json) {
+          out(JSON.stringify(result, null, 2));
+        } else {
+          out(
+            `Policy ${result.profileId}: ${result.passed ? "PASS" : "FAIL"} (score=${result.score}/100) for ${result.skillId}@${result.skillVersion}`,
+          );
+          for (const f of result.findings) {
+            out(
+              `  [${f.severity.toUpperCase()}] ${f.ruleId}: ${f.message}\n    Fix: ${f.remediation}`,
+            );
+          }
+        }
+        if (!result.passed) {
+          process.exitCode = 1;
+        }
+      },
+    );
+
+  program
+    .command("eval-diff <baseline> <current>")
+    .description("Compare baseline and current evaluation report JSONs for regressions")
+    .option("--fail-on-regression", "Exit 1 when regressions are detected", false)
+    .option("--json", "Emit JSON comparison report", false)
+    .action(
+      (
+        baselinePath: string,
+        currentPath: string,
+        opts: { failOnRegression: boolean; json: boolean },
+      ) => {
+        const base = JSON.parse(
+          fs.readFileSync(path.resolve(baselinePath), "utf8"),
+        ) as EvaluationReport;
+        const curr = JSON.parse(
+          fs.readFileSync(path.resolve(currentPath), "utf8"),
+        ) as EvaluationReport;
+        const comparison = compareEvaluationRuns(base, curr);
+        if (opts.json) {
+          out(JSON.stringify(comparison, null, 2));
+        } else {
+          out(`${comparison.skillId}: ${comparison.summary}`);
+          out(
+            `Deltas: composite=${comparison.compositeDelta} safety=${comparison.safetyDelta} correctness=${comparison.correctnessDelta} reliability=${comparison.reliabilityDelta}`,
+          );
+        }
+        if (opts.failOnRegression && comparison.regressionDetected) {
+          process.exitCode = 1;
+        }
+      },
+    );
+
+  program
+    .command("bundle <target>")
+    .description("Create or verify a transitive .skillbundle.json release with in-toto provenance")
+    .option("-o, --out <file>", "Output release bundle JSON path")
+    .option("-s, --sign <privateKeyPem>", "Sign bundle digests with Ed25519 private key PEM")
+    .option("-w, --workspace <id>", "Workspace identifier", "default")
+    .option("--verify", "Verify an existing .skillbundle.json file instead of creating one", false)
+    .option("-k, --pubkey <publicKeyPem>", "Verify bundle against expected Ed25519 SPKI public key")
+    .option("--json", "Emit JSON output", false)
+    .action(
+      async (
+        target: string,
+        opts: {
+          out?: string;
+          sign?: string;
+          workspace: string;
+          verify: boolean;
+          pubkey?: string;
+          json: boolean;
+        },
+      ) => {
+        if (opts.verify) {
+          const bundle = JSON.parse(
+            fs.readFileSync(path.resolve(target), "utf8"),
+          ) as WorkspaceReleaseBundle;
+          const expectedPublicKeyPem = opts.pubkey
+            ? fs.readFileSync(path.resolve(opts.pubkey), "utf8")
+            : undefined;
+          const result = await verifyWorkspaceBundle(bundle, { expectedPublicKeyPem });
+          if (opts.json) {
+            out(JSON.stringify(result, null, 2));
+          } else {
+            out(
+              `Bundle ${result.bundleId}: valid=${result.valid}, digest=${result.digestMatches}, signed=${result.signaturePresent}, sigValid=${result.signatureVerified}`,
+            );
+            for (const err of result.errors) {
+              out(`  [ERROR] ${err}`);
+            }
+          }
+          if (!result.valid) {
+            process.exitCode = 1;
+          }
+          return;
+        }
+
+        const loaded = await loadSkillFromTarget(target);
+        const catalog = SEEDED_DEMO_SKILLS.some((s) => s.id === loaded.skill.id)
+          ? [...SEEDED_DEMO_SKILLS]
+          : [...SEEDED_DEMO_SKILLS, loaded.skill];
+        const signingKey = opts.sign
+          ? { privateKeyPem: fs.readFileSync(path.resolve(opts.sign), "utf8") }
+          : undefined;
+        const bundle = await buildWorkspaceBundle(loaded.skill.id, catalog, {
+          workspaceId: opts.workspace,
+          signingKey,
+        });
+        if (opts.out) {
+          const dest = path.resolve(opts.out);
+          fs.mkdirSync(path.dirname(dest), { recursive: true });
+          fs.writeFileSync(dest, JSON.stringify(bundle, null, 2), "utf8");
+        }
+        if (opts.json || !opts.out) {
+          out(JSON.stringify(bundle, null, 2));
+        } else {
+          out(
+            `Wrote ${bundle.bundleId} (${bundle.skills.length} skills, signed=${Boolean(bundle.signature)}) -> ${path.resolve(opts.out)}`,
+          );
+        }
+      },
+    );
+
+  program
+    .command("sbom [dir]")
+    .description("Emit a Skill & Tool Inventory SBOM JSON for a local project or seeded catalog")
+    .option("-w, --workspace <id>", "Workspace identifier", "default")
+    .option("-o, --out <file>", "Write SBOM JSON to path")
+    .option("--json", "Emit JSON SBOM", false)
+    .action(
+      async (dir: string | undefined, opts: { workspace: string; out?: string; json: boolean }) => {
+        const skills: SkillPackage[] = dir
+          ? analyzeRepositoryFiles(readSafeLocalDirectory(dir), {
+              sourceLabel: path.basename(path.resolve(dir)),
+              sourceType: "local",
+            }).proposedSkills
+          : [...SEEDED_DEMO_SKILLS];
+        const sbom = generateWorkspaceSbom(skills, opts.workspace);
+        if (opts.out) {
+          const dest = path.resolve(opts.out);
+          fs.mkdirSync(path.dirname(dest), { recursive: true });
+          fs.writeFileSync(dest, JSON.stringify(sbom, null, 2), "utf8");
+        }
+        if (opts.json || !opts.out) {
+          out(JSON.stringify(sbom, null, 2));
+        } else {
+          out(
+            `Wrote SBOM (${sbom.totalSkills} skills, healthyDag=${sbom.healthyDag}) -> ${path.resolve(opts.out)}`,
+          );
         }
       },
     );

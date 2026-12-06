@@ -4,11 +4,14 @@ import {
   SKILL_CATEGORIES,
   type SkillCatalogRecord,
   type SkillPackage,
+  type WorkspaceSbom,
 } from "@skillforge/core";
 import {
   ArrowUpDown,
   Check,
   Code2,
+  Download,
+  FileSpreadsheet,
   FlaskConical,
   GitCompare,
   Package,
@@ -17,6 +20,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
+import { api } from "../lib/api.js";
 import { CategoryPill, DemoBadge, RiskBadge } from "./Charts.js";
 import { ExportModal } from "./ExportModal.js";
 
@@ -42,6 +46,8 @@ export function MarketplaceView({
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [showCompare, setShowCompare] = useState(false);
   const [exportSkill, setExportSkill] = useState<SkillPackage | null>(null);
+  const [sbom, setSbom] = useState<WorkspaceSbom | null>(null);
+  const [showSbom, setShowSbom] = useState(false);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -127,29 +133,43 @@ export function MarketplaceView({
               by stars alone.
             </p>
           </div>
-          {compareIds.length > 0 && (
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={compareIds.length < 2}
-                onClick={() => setShowCompare(true)}
-                className="px-3 py-1.5 rounded-lg text-xs font-medium bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 hover:bg-cyan-500/30 disabled:opacity-50 flex items-center gap-1.5"
-              >
-                <GitCompare className="w-3.5 h-3.5" />
-                Compare ({compareIds.length}/2)
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setCompareIds([]);
-                  setShowCompare(false);
-                }}
-                className="px-2 py-1.5 rounded-lg text-xs sf-muted hover:text-white"
-              >
-                Clear
-              </button>
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={async () => {
+                const res = await api.getWorkspaceSbom();
+                setSbom(res.sbom);
+                setShowSbom(true);
+              }}
+              className="px-3 py-1.5 rounded-lg text-xs font-medium sf-panel-2 hover:border-amber-500/50 flex items-center gap-1.5"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 text-amber-400" />
+              Workspace SBOM
+            </button>
+            {compareIds.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  disabled={compareIds.length < 2}
+                  onClick={() => setShowCompare(true)}
+                  className="px-3 py-1.5 rounded-lg text-xs font-medium bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 hover:bg-cyan-500/30 disabled:opacity-50 flex items-center gap-1.5"
+                >
+                  <GitCompare className="w-3.5 h-3.5" />
+                  Compare ({compareIds.length}/2)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCompareIds([]);
+                    setShowCompare(false);
+                  }}
+                  className="px-2 py-1.5 rounded-lg text-xs sf-muted hover:text-white"
+                >
+                  Clear
+                </button>
+              </>
+            )}
+          </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5">
@@ -533,6 +553,83 @@ export function MarketplaceView({
                   </div>
                 </div>
               ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showSbom && sbom && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Workspace Software Bill of Materials"
+        >
+          <div className="sf-panel w-full max-w-3xl rounded-xl shadow-2xl overflow-hidden max-h-[88vh] flex flex-col">
+            <div className="flex items-center justify-between px-5 py-4 border-b sf-border">
+              <div>
+                <h3 className="text-sm font-semibold">
+                  Workspace SBOM —{" "}
+                  <span className="font-mono text-amber-400">{sbom.workspaceId}</span>
+                </h3>
+                <p className="text-xs sf-muted font-mono">
+                  {sbom.sbomFormat} • {sbom.totalSkills} skills • DAG healthy=
+                  {String(sbom.healthyDag)}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const blob = new Blob([JSON.stringify(sbom, null, 2)], {
+                      type: "application/json",
+                    });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement("a");
+                    a.href = url;
+                    a.download = `${sbom.workspaceId}.skillforge-sbom.json`;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                  }}
+                  className="px-2.5 py-1 rounded text-xs font-medium sf-panel-2 hover:border-amber-500/50 flex items-center gap-1"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Download SBOM
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowSbom(false)}
+                  aria-label="Close SBOM modal"
+                  className="p-1.5 rounded-lg hover:bg-slate-500/15"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <div className="p-5 overflow-y-auto space-y-4 text-xs">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 font-mono">
+                {Object.entries(sbom.riskSummary).map(([tier, cnt]) => (
+                  <div key={tier} className="sf-inset rounded-lg p-2.5">
+                    <div className="sf-muted uppercase text-[10px]">{tier} risk</div>
+                    <div className="text-base font-bold">{cnt}</div>
+                  </div>
+                ))}
+              </div>
+              <div className="sf-inset rounded-lg p-3 space-y-1 font-mono text-[11px]">
+                <div className="sf-muted">
+                  Licenses:{" "}
+                  {Object.entries(sbom.licenses)
+                    .map(([lic, cnt]) => `${lic}=${cnt}`)
+                    .join(", ") || "none"}
+                </div>
+                <div className="sf-muted">
+                  External Tools ({sbom.externalTools.length}):{" "}
+                  {sbom.externalTools.join(", ") || "none"}
+                </div>
+              </div>
+              <pre className="sf-inset rounded-lg p-3 text-[11px] font-mono max-h-64 overflow-auto">
+                {JSON.stringify(sbom.components, null, 2)}
+              </pre>
             </div>
           </div>
         </div>

@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
 import type {
+  BundleVerifyResult,
   ExportTarget,
   PackageSignature,
   SigningKeyPair,
   SkillLockfile,
   SkillPackage,
+  WorkspaceReleaseBundle,
 } from "@skillforge/core";
 import {
   CheckCircle2,
@@ -43,6 +45,8 @@ export function ExportModal({ skill, onClose }: { skill: SkillPackage; onClose: 
   const [signEnabled, setSignEnabled] = useState(false);
   const [verifyResult, setVerifyResult] = useState<VerifyPackageResult | null>(null);
   const [lockfile, setLockfile] = useState<SkillLockfile | null>(null);
+  const [bundle, setBundle] = useState<WorkspaceReleaseBundle | null>(null);
+  const [bundleVerify, setBundleVerify] = useState<BundleVerifyResult | null>(null);
   const [copied, setCopied] = useState(false);
   const [copiedPubKey, setCopiedPubKey] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -132,6 +136,44 @@ export function ExportModal({ skill, onClose }: { skill: SkillPackage; onClose: 
       setLockfile(res.lockfile);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Lockfile resolution failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleBuildBundle() {
+    setBusy(true);
+    setError(null);
+    setBundleVerify(null);
+    try {
+      const signingKey =
+        signEnabled && devKeyPair
+          ? {
+              privateKeyPem: devKeyPair.privateKeyPem,
+              publicKeyPem: devKeyPair.publicKeyPem,
+            }
+          : undefined;
+      const res = await api.createWorkspaceBundle(skill.id, signingKey);
+      setBundle(res.bundle);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to build workspace release bundle");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleVerifyBundle() {
+    if (!bundle) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api.verifyWorkspaceBundle(
+        bundle,
+        devKeyPair && bundle.signature ? devKeyPair.publicKeyPem : undefined,
+      );
+      setBundleVerify(res.verifyResult);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Bundle verification failed");
     } finally {
       setBusy(false);
     }
@@ -385,6 +427,76 @@ export function ExportModal({ skill, onClose }: { skill: SkillPackage; onClose: 
             {lockfile && (
               <pre className="sf-inset rounded-lg p-2.5 text-[11px] font-mono max-h-36 overflow-auto">
                 {JSON.stringify(lockfile, null, 2)}
+              </pre>
+            )}
+          </div>
+
+          {/* V3 Transitive Workspace Bundle & in-toto Provenance */}
+          <div className="sf-panel-2 rounded-lg p-4 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-semibold flex items-center gap-1.5">
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                  Transitive Release Bundle &amp; in-toto Provenance (.skillbundle.json)
+                </h3>
+                <p className="text-[11px] sf-muted">
+                  Packages root + closure manifests, SHA-256 digests, and an Ed25519-signed in-toto
+                  v1 statement.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleBuildBundle}
+                  disabled={busy}
+                  className="px-3 py-1.5 rounded-lg text-xs font-medium sf-panel hover:border-emerald-500/50"
+                >
+                  Build Release Bundle
+                </button>
+                {bundle && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleVerifyBundle}
+                      disabled={busy}
+                      className="px-3 py-1.5 rounded-lg text-xs font-medium bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                    >
+                      Verify Bundle
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadText(
+                          `${bundle.bundleId}.skillbundle.json`,
+                          JSON.stringify(bundle, null, 2),
+                        )
+                      }
+                      className="px-3 py-1.5 rounded-lg text-xs font-medium sf-panel hover:border-amber-500/50 flex items-center gap-1"
+                    >
+                      <Download className="w-3 h-3" />
+                      Download Bundle
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+            {bundleVerify && (
+              <div
+                className={`rounded-lg p-2.5 text-xs font-mono border ${
+                  bundleVerify.valid
+                    ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                    : "border-rose-500/40 bg-rose-500/10 text-rose-300"
+                }`}
+              >
+                Bundle Verification: {bundleVerify.valid ? "PASSED" : "FAILED"} • digest=
+                {String(bundleVerify.digestMatches)} • lockfile=
+                {String(bundleVerify.lockfileHealthy)}
+                {bundleVerify.signatureVerified ? " • Ed25519 Signed" : ""}
+              </div>
+            )}
+            {bundle && (
+              <pre className="sf-inset rounded-lg p-2.5 text-[11px] font-mono max-h-36 overflow-auto">
+                {JSON.stringify(bundle.provenance, null, 2)}
               </pre>
             )}
           </div>

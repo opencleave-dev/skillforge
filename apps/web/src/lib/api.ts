@@ -1,12 +1,16 @@
 import type {
   BenchmarkSuite,
+  BundleVerifyResult,
   ContractTestResult,
   DependencyGraphReport,
+  EvaluationRegressionReport,
   EvaluationReport,
   EvaluationTrendPoint,
   ExportTarget,
   ModelAdapterInfo,
   PackageSignature,
+  PolicyEvaluationResult,
+  PolicyProfileId,
   RepoAnalysisReport,
   SandboxStatus,
   SigningKeyPair,
@@ -14,8 +18,12 @@ import type {
   SkillDiffReport,
   SkillLockfile,
   SkillPackage,
+  SkillPolicyProfile,
   SkillVersionRecord,
   ValidationResult,
+  WorkspaceRecord,
+  WorkspaceReleaseBundle,
+  WorkspaceSbom,
 } from "@skillforge/core";
 
 export interface HealthResponse {
@@ -25,6 +33,7 @@ export interface HealthResponse {
   storeDriver?: string;
   sandbox: SandboxStatus;
   modelAdapters: ModelAdapterInfo[];
+  workspaces?: WorkspaceRecord[];
 }
 
 export interface VerifyPackageResult {
@@ -39,11 +48,22 @@ export interface VerifyPackageResult {
   filesFound: string[];
 }
 
+let activeWorkspaceId = "default";
+
+export function getActiveWorkspaceId(): string {
+  return activeWorkspaceId;
+}
+
+export function setActiveWorkspaceId(workspaceId: string): void {
+  activeWorkspaceId = workspaceId.trim() || "default";
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     ...init,
     headers: {
       "Content-Type": "application/json",
+      "X-SkillForge-Workspace": activeWorkspaceId,
       ...(init?.headers ?? {}),
     },
   });
@@ -272,5 +292,55 @@ export const api = {
     requestJson<{ verifyResult: VerifyPackageResult }>("/api/packages/verify", {
       method: "POST",
       body: JSON.stringify(payload),
+    }),
+
+  listWorkspaces: () => requestJson<{ workspaces: WorkspaceRecord[] }>("/api/workspaces"),
+
+  createWorkspace: (payload: { id: string; name: string; description?: string }) =>
+    requestJson<{ workspace: WorkspaceRecord }>("/api/workspaces", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  getWorkspaceSbom: () => requestJson<{ sbom: WorkspaceSbom }>("/api/workspaces/sbom"),
+
+  listPolicies: () => requestJson<{ profiles: SkillPolicyProfile[] }>("/api/policies"),
+
+  checkPolicy: (id: string, options?: { profileId?: PolicyProfileId; archiveSigned?: boolean }) =>
+    requestJson<{ policyResult: PolicyEvaluationResult }>(
+      `/api/skills/${encodeURIComponent(id)}/policy-check`,
+      {
+        method: "POST",
+        body: JSON.stringify(options ?? {}),
+      },
+    ),
+
+  getRegressions: (id: string, options?: { baselineId?: string; currentId?: string }) => {
+    const sp = new URLSearchParams();
+    if (options?.baselineId) sp.set("baselineId", options.baselineId);
+    if (options?.currentId) sp.set("currentId", options.currentId);
+    const qs = sp.toString();
+    return requestJson<{
+      comparison: EvaluationRegressionReport | null;
+      evaluations: EvaluationReport[];
+    }>(`/api/skills/${encodeURIComponent(id)}/regressions${qs ? `?${qs}` : ""}`);
+  },
+
+  createWorkspaceBundle: (
+    id: string,
+    signingKey?: { privateKeyPem: string; publicKeyPem?: string },
+  ) =>
+    requestJson<{ bundle: WorkspaceReleaseBundle }>(
+      `/api/skills/${encodeURIComponent(id)}/bundle`,
+      {
+        method: "POST",
+        body: JSON.stringify(signingKey ?? {}),
+      },
+    ),
+
+  verifyWorkspaceBundle: (bundle: WorkspaceReleaseBundle, expectedPublicKeyPem?: string) =>
+    requestJson<{ verifyResult: BundleVerifyResult }>("/api/bundles/verify", {
+      method: "POST",
+      body: JSON.stringify({ bundle, expectedPublicKeyPem }),
     }),
 };

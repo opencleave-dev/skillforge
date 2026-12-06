@@ -235,7 +235,7 @@ describe("@skillforge/server full API & acceptance flow", () => {
       version: string;
       storeDriver: string;
     };
-    expect(health.version).toBe("0.2.0");
+    expect(health.version).toBe("0.3.0");
     expect(health.storeDriver).toBe("sqlite");
 
     // 1. Ephemeral Ed25519 keys + signed pack + expectedPublicKey verification
@@ -405,6 +405,116 @@ describe("@skillforge/server full API & acceptance flow", () => {
     expect(archiveWrongJson.verifyResult.integrityVerified).toBe(false);
     expect(archiveWrongJson.verifyResult.signatureVerified).toBe(false);
     expect(archiveWrongJson.verifyResult.signatureErrors.length).toBeGreaterThan(0);
+
+    store.close();
+  });
+
+  it("supports V3 workspaces, SBOM generation, governance policy gate, regression diffs, and release bundles", async () => {
+    const { app, store } = createTestServer();
+
+    // 1. Workspaces & SBOM
+    const wsCreate = await app.request("/api/workspaces", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: "staging", name: "Staging Env" }),
+    });
+    expect(wsCreate.status).toBe(201);
+
+    const sbomRes = await app.request("/api/workspaces/sbom?workspace=default");
+    expect(sbomRes.status).toBe(200);
+    const sbomJson = (await sbomRes.json()) as {
+      sbom: { sbomFormat: string; totalSkills: number; healthyDag: boolean };
+    };
+    expect(sbomJson.sbom.sbomFormat).toBe("skillforge-sbom/v1");
+    expect(sbomJson.sbom.totalSkills).toBe(10);
+    expect(sbomJson.sbom.healthyDag).toBe(true);
+
+    const stagingSkills = await app.request("/api/skills?workspace=staging");
+    const stagingData = (await stagingSkills.json()) as { total: number };
+    expect(stagingData.total).toBe(0);
+
+    // 2. Policy presets & check
+    const policiesRes = await app.request("/api/policies");
+    expect(policiesRes.status).toBe(200);
+    const policiesJson = (await policiesRes.json()) as { profiles: Array<{ id: string }> };
+    expect(policiesJson.profiles.length).toBe(3);
+
+    const gateStrictFail = await app.request("/api/skills/pr-review-gatekeeper/policy-check", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ profileId: "strict-enterprise", archiveSigned: true }),
+    });
+    expect(gateStrictFail.status).toBe(200);
+    const gateStrictFailJson = (await gateStrictFail.json()) as {
+      policyResult: { passed: boolean; profileId: string };
+    };
+    expect(gateStrictFailJson.policyResult.passed).toBe(false);
+
+    const gatePass = await app.request("/api/skills/container-hardening-audit/policy-check", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ profileId: "strict-enterprise", archiveSigned: true }),
+    });
+    expect(gatePass.status).toBe(200);
+    const gatePassJson = (await gatePass.json()) as {
+      policyResult: { passed: boolean; profileId: string };
+    };
+    expect(gatePassJson.policyResult.passed).toBe(true);
+
+    // 3. Second evaluation + regression comparison + usage summary
+    const eval2 = await app.request("/api/skills/pr-review-gatekeeper/evaluate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ seed: 99 }),
+    });
+    expect(eval2.status).toBe(200);
+    const eval2Json = (await eval2.json()) as {
+      report: { id: string; usage?: { costMethod: string; totalTokens: number } };
+    };
+    expect(eval2Json.report.usage?.costMethod).toBe("zero-local");
+
+    const regRes = await app.request("/api/skills/pr-review-gatekeeper/regressions");
+    expect(regRes.status).toBe(200);
+    const regJson = (await regRes.json()) as {
+      comparison: { regressionDetected: boolean; compositeDelta: number } | null;
+      evaluations: Array<{ id: string }>;
+    };
+    expect(regJson.evaluations.length).toBeGreaterThanOrEqual(2);
+    expect(regJson.comparison).not.toBeNull();
+    expect(regJson.comparison?.regressionDetected).toBe(false);
+
+    // 4. Signed Workspace Bundle + in-toto provenance verification
+    const keyRes = await app.request("/api/keys/ephemeral", { method: "POST" });
+    const { keyPair } = (await keyRes.json()) as {
+      keyPair: { privateKeyPem: string; publicKeyPem: string };
+    };
+
+    const bundleRes = await app.request("/api/skills/pr-review-gatekeeper/bundle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        privateKeyPem: keyPair.privateKeyPem,
+        publicKeyPem: keyPair.publicKeyPem,
+      }),
+    });
+    expect(bundleRes.status).toBe(200);
+    const { bundle } = (await bundleRes.json()) as {
+      bundle: { provenance: { _type: string }; bundleDigestSha256: string };
+    };
+    expect(bundle.provenance._type).toBe("https://in-toto.io/Statement/v1");
+
+    const verifyBundleOk = await app.request("/api/bundles/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ bundle, expectedPublicKeyPem: keyPair.publicKeyPem }),
+    });
+    expect(verifyBundleOk.status).toBe(200);
+    const verifyBundleJson = (await verifyBundleOk.json()) as {
+      verifyResult: { valid: boolean; digestMatches: boolean; signatureVerified: boolean };
+    };
+    expect(verifyBundleJson.verifyResult.valid).toBe(true);
+    expect(verifyBundleJson.verifyResult.digestMatches).toBe(true);
+    expect(verifyBundleJson.verifyResult.signatureVerified).toBe(true);
 
     store.close();
   });

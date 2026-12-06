@@ -4,6 +4,7 @@ import type {
   SandboxStatus,
   SkillCatalogRecord,
   SkillPackage,
+  WorkspaceRecord,
 } from "@skillforge/core";
 import {
   Anvil,
@@ -11,7 +12,9 @@ import {
   FlaskConical,
   FolderInput,
   GitBranch,
+  Layers,
   Moon,
+  Plus,
   ShieldCheck,
   ShieldOff,
   Store,
@@ -19,7 +22,7 @@ import {
   Terminal,
 } from "lucide-react";
 import { MarketplaceView } from "./components/MarketplaceView.js";
-import { api } from "./lib/api.js";
+import { api, getActiveWorkspaceId, setActiveWorkspaceId } from "./lib/api.js";
 
 const ImportView = lazy(() =>
   import("./components/ImportView.js").then((m) => ({ default: m.ImportView })),
@@ -64,6 +67,10 @@ export function App() {
   const [loading, setLoading] = useState(true);
   const [sandbox, setSandbox] = useState<SandboxStatus | null>(null);
   const [adapters, setAdapters] = useState<ModelAdapterInfo[]>([]);
+  const [workspaces, setWorkspaces] = useState<WorkspaceRecord[]>([]);
+  const [workspaceId, setWorkspaceId] = useState(() => getActiveWorkspaceId());
+  const [creatingWs, setCreatingWs] = useState(false);
+  const [newWsId, setNewWsId] = useState("");
   const [studioDraft, setStudioDraft] = useState<SkillPackage | null>(null);
   const [evalSkillId, setEvalSkillId] = useState<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -73,11 +80,33 @@ export function App() {
       const [health, list] = await Promise.all([api.getHealth(), api.listSkills()]);
       setSandbox(health.sandbox);
       setAdapters(health.modelAdapters);
+      setWorkspaces(health.workspaces ?? []);
       setSkills(list.skills);
     } finally {
       setLoading(false);
     }
   }, []);
+
+  async function handleWorkspaceSwitch(nextId: string) {
+    setActiveWorkspaceId(nextId);
+    setWorkspaceId(nextId);
+    setStudioDraft(null);
+    setEvalSkillId(null);
+    await loadAll();
+  }
+
+  async function handleCreateWorkspace(e: React.FormEvent) {
+    e.preventDefault();
+    const clean = newWsId
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9-]/g, "-");
+    if (!clean) return;
+    await api.createWorkspace({ id: clean, name: clean });
+    setCreatingWs(false);
+    setNewWsId("");
+    await handleWorkspaceSwitch(clean);
+  }
 
   useEffect(() => {
     void loadAll();
@@ -125,7 +154,7 @@ export function App() {
               <div className="flex items-center gap-2">
                 <h1 className="text-base font-bold tracking-tight">SkillForge</h1>
                 <span className="font-mono text-[10px] px-1.5 py-0.5 rounded sf-inset sf-muted">
-                  v0.2.0
+                  v0.3.0
                 </span>
               </div>
               <p className="text-xs sf-muted">Build, test, and ship agent skills like software.</p>
@@ -133,6 +162,52 @@ export function App() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex items-center gap-1.5 sf-inset rounded-lg px-2.5 py-1 text-xs">
+              <Layers className="w-3.5 h-3.5 text-cyan-400" />
+              <select
+                value={workspaceId}
+                onChange={(e) => void handleWorkspaceSwitch(e.target.value)}
+                aria-label="Active workspace"
+                className="bg-transparent font-mono text-xs focus:outline-none"
+              >
+                {(workspaces.length > 0
+                  ? workspaces
+                  : [{ id: "default", name: "Default Workspace", skillCount: skills.length }]
+                ).map((w) => (
+                  <option key={w.id} value={w.id} className="bg-slate-900 text-slate-100">
+                    {w.id} ({w.skillCount ?? 0})
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => setCreatingWs((v) => !v)}
+                aria-label="Create workspace"
+                title="Create new isolated workspace"
+                className="p-0.5 rounded hover:text-amber-400"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {creatingWs && (
+              <form onSubmit={handleCreateWorkspace} className="flex items-center gap-1">
+                <input
+                  type="text"
+                  value={newWsId}
+                  onChange={(e) => setNewWsId(e.target.value)}
+                  placeholder="staging"
+                  aria-label="New workspace slug"
+                  className="w-28 sf-inset rounded-lg px-2 py-1 text-xs font-mono"
+                />
+                <button
+                  type="submit"
+                  className="px-2 py-1 rounded-lg text-xs font-medium bg-cyan-500/20 text-cyan-300 border border-cyan-500/40"
+                >
+                  Create
+                </button>
+              </form>
+            )}
             {sandbox && (
               <button
                 type="button"
@@ -213,6 +288,7 @@ export function App() {
         >
           {tab === "marketplace" && (
             <MarketplaceView
+              key={`mkt-${workspaceId}`}
               skills={skills}
               loading={loading}
               searchInputRef={searchInputRef}
@@ -229,6 +305,7 @@ export function App() {
 
           {tab === "import" && (
             <ImportView
+              key={`imp-${workspaceId}`}
               onSkillSaved={loadAll}
               onOpenInStudio={(sk) => {
                 setStudioDraft(sk);
@@ -239,6 +316,7 @@ export function App() {
 
           {tab === "studio" && (
             <StudioView
+              key={`stu-${workspaceId}`}
               skills={skills}
               activeDraft={studioDraft}
               onDraftChange={setStudioDraft}
@@ -248,6 +326,7 @@ export function App() {
 
           {tab === "eval" && (
             <EvalLabView
+              key={`eval-${workspaceId}`}
               skills={skills}
               initialSkillId={evalSkillId}
               sandboxStatus={sandbox}
@@ -256,7 +335,7 @@ export function App() {
             />
           )}
 
-          {tab === "graph" && <DependencyGraphView />}
+          {tab === "graph" && <DependencyGraphView key={`graph-${workspaceId}`} />}
 
           {tab === "schema" && <SchemaCliView sandboxStatus={sandbox} />}
         </Suspense>

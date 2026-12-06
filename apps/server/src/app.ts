@@ -10,13 +10,18 @@ import {
   EVAL_CONFIG_VERSION,
   MAX_ARCHIVE_ENTRIES,
   MAX_ARCHIVE_UNCOMPRESSED_BYTES,
+  POLICY_PROFILES,
   SKILLFORGE_PACKAGE_JSON_SCHEMA,
   analyzeRepositoryFiles,
   buildDependencyGraph,
+  buildWorkspaceBundle,
+  compareEvaluationRuns,
   describeModelAdapters,
   diffSkillPackages,
+  evaluateSkillPolicy,
   exportSkillForTarget,
   generateSigningKeyPair,
+  generateWorkspaceSbom,
   isSafeRelativePath,
   packSkillPackage,
   parseAgentsOrClaudeMarkdown,
@@ -27,13 +32,17 @@ import {
   testSkillInputContract,
   validateSkillPackage,
   verifyAndUnpackSkillArchive,
+  verifyWorkspaceBundle,
   type ExportTarget,
+  type PolicyProfileId,
   type SkillCategory,
   type SkillPackage,
   type VirtualRepoFile,
+  type WorkspaceReleaseBundle,
 } from "@skillforge/core";
 import { readSafeLocalDirectory } from "@skillforge/core/node";
 import {
+  normalizeWorkspaceId,
   wrapSyncStoreAsAsync,
   type AsyncSkillStore,
   type SkillListFilter,
@@ -121,6 +130,38 @@ const ContractTestSchema = z.object({
   input: z.unknown(),
 });
 
+const CreateWorkspaceSchema = z.object({
+  id: z.string().min(1).max(40),
+  name: z.string().min(1).max(80),
+  description: z.string().max(240).optional(),
+});
+
+const PolicyCheckSchema = z.object({
+  profileId: z.enum(["strict-enterprise", "standard-team", "permissive-oss"]).optional(),
+  archiveSigned: z.boolean().optional(),
+});
+
+const CompareEvaluationsSchema = z.object({
+  baselineId: z.string().min(1).max(120),
+  currentId: z.string().min(1).max(120),
+});
+
+const VerifyBundleSchema = z.object({
+  bundle: z.record(z.string(), z.unknown()),
+  expectedPublicKeyPem: z.string().max(4096).optional(),
+});
+
+function resolveRequestWorkspace(c: {
+  req: { query: (k: string) => string | undefined; header: (k: string) => string | undefined };
+}): { scope?: string; write: string } {
+  const raw = c.req.query("workspace") ?? c.req.header("x-skillforge-workspace");
+  if (!raw || !raw.trim()) {
+    return { scope: undefined, write: "default" };
+  }
+  const clean = normalizeWorkspaceId(raw);
+  return { scope: clean, write: clean };
+}
+
 const MIME_BY_EXT: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "application/javascript; charset=utf-8",
@@ -167,6 +208,13 @@ export function createApp(options: CreateAppOptions): Hono {
     }),
   );
 
+  app.onError((err, c) => {
+    if (err.message.includes("Invalid workspace ID")) {
+      return c.json({ error: err.message }, 400);
+    }
+    return c.json({ error: err.message || "Internal server error." }, 500);
+  });
+
   app.use(
     "/api/*",
     bodyLimit({
@@ -181,11 +229,58 @@ export function createApp(options: CreateAppOptions): Hono {
     return c.json({
       ok: true,
       service: "skillforge",
-      version: "0.2.0",
+      version: "0.3.0",
       storeDriver: store.driver,
       sandbox,
       modelAdapters: describeModelAdapters(process.env),
+      workspaces: await store.listWorkspaces(),
     });
+  });
+
+  // Workspaces & Workspace SBOM
+  app.get("/api/workspaces", async (c) => {
+    return c.json({ workspaces: await store.listWorkspaces() });
+  });
+
+  app.post("/api/workspaces", async (c) => {
+    const body = await c.req.json().catch(() => null);
+    const parsed = CreateWorkspaceSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: "Invalid workspace payload.", details: parsed.error.issues }, 400);
+    }
+    try {
+      const workspace = await store.createWorkspace(
+        parsed.data.id,
+        parsed.data.name,
+        parsed.data.description ?? "",
+      );
+      return c.json({ workspace }, 201);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "Could not create workspace." },
+        400,
+      );
+    }
+  });
+
+  app.get("/api/workspaces/sbom", async (c) => {
+    const ws = resolveRequestWorkspace(c);
+    const workspaceId = ws.scope ?? "default";
+    const [catalog, graph] = await Promise.all([
+      store.listSkills({ workspaceId }),
+      store.getDependencyGraph(workspaceId),
+    ]);
+    return c.json({
+      sbom: generateWorkspaceSbom(
+        catalog.map((r) => r.skill),
+        workspaceId,
+        graph,
+      ),
+    });
+  });
+
+  app.get("/api/policies", (c) => {
+    return c.json({ profiles: POLICY_PROFILES });
   });
 
   app.get("/api/schema", (c) => {
@@ -247,12 +342,19 @@ export function createApp(options: CreateAppOptions): Hono {
 
   // Marketplace & Skill CRUD
   app.get("/api/skills", async (c) => {
+    let ws: { scope?: string; write: string };
+    try {
+      ws = resolveRequestWorkspace(c);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : "Invalid workspace." }, 400);
+    }
     const filter: SkillListFilter = {
       search: c.req.query("search") ?? undefined,
       category: (c.req.query("category") as SkillCategory | "all" | undefined) ?? "all",
       risk: (c.req.query("risk") as SkillListFilter["risk"]) ?? "all",
       runtime: c.req.query("runtime") ?? "all",
       sort: (c.req.query("sort") as SkillListFilter["sort"]) ?? "composite",
+      workspaceId: ws.scope,
     };
     const skills = await store.listSkills(filter);
     return c.json({ skills, total: skills.length });
@@ -260,18 +362,20 @@ export function createApp(options: CreateAppOptions): Hono {
 
   app.get("/api/skills/:id", async (c) => {
     const id = c.req.param("id");
-    const record = await store.getSkill(id);
+    const ws = resolveRequestWorkspace(c);
+    const record = await store.getSkill(id, ws.scope);
     if (!record) {
       return c.json({ error: `Skill '${id}' not found.` }, 404);
     }
     return c.json({
       record,
       versions: await store.listVersions(id),
-      evaluations: await store.listEvaluations(id),
+      evaluations: await store.listEvaluations(id, ws.scope),
     });
   });
 
   app.post("/api/skills", async (c) => {
+    const ws = resolveRequestWorkspace(c);
     const body = await c.req.json().catch(() => null);
     const parsed = UpsertSkillSchema.safeParse(body);
     if (!parsed.success) {
@@ -291,15 +395,23 @@ export function createApp(options: CreateAppOptions): Hono {
     }
 
     const pkg = parsed.data.manifest as unknown as SkillPackage;
-    const record = await store.upsertSkill(pkg, {
-      changelog: parsed.data.changelog ?? `Saved version ${pkg.version}`,
-    });
-
-    return c.json({ record, validation }, 201);
+    try {
+      const record = await store.upsertSkill(pkg, {
+        changelog: parsed.data.changelog ?? `Saved version ${pkg.version}`,
+        workspaceId: ws.write,
+      });
+      return c.json({ record, validation }, 201);
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "Failed to save skill in workspace." },
+        409,
+      );
+    }
   });
 
   app.put("/api/skills/:id", async (c) => {
     const id = c.req.param("id");
+    const ws = resolveRequestWorkspace(c);
     const body = await c.req.json().catch(() => null);
     const parsed = UpsertSkillSchema.safeParse(body);
     if (!parsed.success) {
@@ -311,7 +423,7 @@ export function createApp(options: CreateAppOptions): Hono {
       return c.json({ error: `Manifest id '${pkg.id}' does not match route id '${id}'.` }, 400);
     }
 
-    const previous = await store.getSkill(id);
+    const previous = await store.getSkill(id, ws.scope);
     const versionMap = Object.fromEntries(
       (await store.listSkills()).map((r) => [r.skill.id, r.skill.version]),
     );
@@ -324,12 +436,19 @@ export function createApp(options: CreateAppOptions): Hono {
       return c.json({ error: "Skill manifest failed validation checks.", validation }, 400);
     }
 
-    const record = await store.upsertSkill(pkg, {
-      changelog: parsed.data.changelog ?? `Updated to ${pkg.version}`,
-    });
-    const diff = previous ? diffSkillPackages(previous.skill, pkg) : null;
-
-    return c.json({ record, validation, diff });
+    try {
+      const record = await store.upsertSkill(pkg, {
+        changelog: parsed.data.changelog ?? `Updated to ${pkg.version}`,
+        workspaceId: ws.write,
+      });
+      const diff = previous ? diffSkillPackages(previous.skill, pkg) : null;
+      return c.json({ record, validation, diff });
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "Failed to update skill in workspace." },
+        409,
+      );
+    }
   });
 
   app.delete("/api/skills/:id", async (c) => {
@@ -376,15 +495,41 @@ export function createApp(options: CreateAppOptions): Hono {
     return c.json({ result: testSkillInputContract(record.skill, parsed.data.input) });
   });
 
-  // Transitive dependency lockfile endpoint
+  // Transitive dependency lockfile & Policy Gate endpoints
   app.get("/api/skills/:id/lock", async (c) => {
     const id = c.req.param("id");
-    const allSkills = (await store.listSkills()).map((r) => r.skill);
+    const ws = resolveRequestWorkspace(c);
+    const allSkills = (await store.listSkills({ workspaceId: ws.scope })).map((r) => r.skill);
     if (!allSkills.some((s) => s.id === id)) {
       return c.json({ error: `Skill '${id}' not found.` }, 404);
     }
     const lockfile = await resolveSkillLockfile(id, allSkills);
     return c.json({ lockfile });
+  });
+
+  app.post("/api/skills/:id/policy-check", async (c) => {
+    const id = c.req.param("id");
+    const ws = resolveRequestWorkspace(c);
+    const record = await store.getSkill(id, ws.scope);
+    if (!record) {
+      return c.json({ error: `Skill '${id}' not found.` }, 404);
+    }
+    const rawBody = await c.req.json().catch(() => ({}));
+    const parsed = PolicyCheckSchema.safeParse(rawBody);
+    const profileId: PolicyProfileId =
+      parsed.success && parsed.data.profileId ? parsed.data.profileId : "standard-team";
+    const [graph, catalog] = await Promise.all([
+      store.getDependencyGraph(ws.scope),
+      store.listSkills({ workspaceId: ws.scope }),
+    ]);
+    const versionMap = Object.fromEntries(catalog.map((r) => [r.skill.id, r.skill.version]));
+    const policyResult = evaluateSkillPolicy(record.skill, profileId, {
+      latestEvaluation: record.latestEvaluation,
+      dependencyGraph: graph,
+      archiveSigned: parsed.success ? parsed.data.archiveSigned : undefined,
+      existingSkillVersions: versionMap,
+    });
+    return c.json({ policyResult });
   });
 
   // Validation Lab endpoint
@@ -473,6 +618,7 @@ export function createApp(options: CreateAppOptions): Hono {
     );
 
     try {
+      const ws = resolveRequestWorkspace(c);
       const { report, sandboxStatus, workerPid } = await worker.runEvaluation({
         skill: record.skill,
         benchmarkId: parsed.data.benchmarkId,
@@ -481,7 +627,7 @@ export function createApp(options: CreateAppOptions): Hono {
         adapterMode: parsed.data.adapterMode,
       });
 
-      await store.saveEvaluationRun(report);
+      await store.saveEvaluationRun(report, ws.write);
       return c.json({ report, sandboxStatus, workerPid });
     } catch (err) {
       return c.json(
@@ -492,18 +638,49 @@ export function createApp(options: CreateAppOptions): Hono {
   });
 
   app.get("/api/evaluations", async (c) => {
+    const ws = resolveRequestWorkspace(c);
     const skillId = c.req.query("skillId") ?? undefined;
-    return c.json({ evaluations: await store.listEvaluations(skillId) });
+    return c.json({ evaluations: await store.listEvaluations(skillId, ws.scope) });
   });
 
   app.get("/api/evaluations/trends", async (c) => {
+    const ws = resolveRequestWorkspace(c);
     const skillId = c.req.query("skillId") ?? undefined;
-    return c.json({ trends: await store.getEvaluationTrends(skillId) });
+    return c.json({ trends: await store.getEvaluationTrends(skillId, ws.scope) });
+  });
+
+  app.post("/api/evaluations/compare", async (c) => {
+    const body = await c.req.json().catch(() => null);
+    const parsed = CompareEvaluationsSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: "Expected { baselineId, currentId }." }, 400);
+    }
+    const [baseline, current] = await Promise.all([
+      store.getEvaluationById(parsed.data.baselineId),
+      store.getEvaluationById(parsed.data.currentId),
+    ]);
+    if (!baseline || !current) {
+      return c.json({ error: "Baseline or current evaluation run was not found." }, 404);
+    }
+    return c.json({ comparison: compareEvaluationRuns(baseline, current) });
+  });
+
+  app.get("/api/skills/:id/regressions", async (c) => {
+    const id = c.req.param("id");
+    const ws = resolveRequestWorkspace(c);
+    const evals = await store.listEvaluations(id, ws.scope);
+    const baselineId = c.req.query("baselineId");
+    const currentId = c.req.query("currentId");
+    const current = currentId ? evals.find((e) => e.id === currentId) : evals[0];
+    const baseline = baselineId ? evals.find((e) => e.id === baselineId) : evals[1];
+    const comparison = baseline && current ? compareEvaluationRuns(baseline, current) : null;
+    return c.json({ comparison, evaluations: evals });
   });
 
   // Dependency graph
   app.get("/api/graph", async (c) => {
-    return c.json({ graph: await store.getDependencyGraph() });
+    const ws = resolveRequestWorkspace(c);
+    return c.json({ graph: await store.getDependencyGraph(ws.scope) });
   });
 
   app.post("/api/graph/preview", async (c) => {
@@ -520,12 +697,13 @@ export function createApp(options: CreateAppOptions): Hono {
     if (!fs.existsSync(sampleRepoDir)) {
       return c.json({ error: "Bundled sample repository fixture was not found on disk." }, 404);
     }
+    const ws = resolveRequestWorkspace(c);
     const files = readSafeLocalDirectory(sampleRepoDir);
     const report = analyzeRepositoryFiles(files, {
       sourceLabel: "sample-repo (Acme Payments)",
       sourceType: "sample-fixture",
     });
-    const importRecord = await store.saveImportRecord(report);
+    const importRecord = await store.saveImportRecord(report, ws.write);
     return c.json({ importRecord, report });
   });
 
@@ -549,11 +727,12 @@ export function createApp(options: CreateAppOptions): Hono {
     }
 
     const files = readSafeLocalDirectory(safeDir);
+    const ws = resolveRequestWorkspace(c);
     const report = analyzeRepositoryFiles(files, {
       sourceLabel: path.basename(safeDir) || "local-project",
       sourceType: "local",
     });
-    const importRecord = await store.saveImportRecord(report);
+    const importRecord = await store.saveImportRecord(report, ws.write);
     return c.json({ importRecord, report });
   });
 
@@ -565,6 +744,7 @@ export function createApp(options: CreateAppOptions): Hono {
     }
 
     try {
+      const ws = resolveRequestWorkspace(c);
       const fetched = await fetchPublicGitHubRepoFiles(parsed.data.url, {
         fetchImpl: options.fetchImpl,
       });
@@ -573,7 +753,7 @@ export function createApp(options: CreateAppOptions): Hono {
         sourceType: "github",
         repositoryUrl: fetched.ref.normalizedUrl,
       });
-      const importRecord = await store.saveImportRecord(report);
+      const importRecord = await store.saveImportRecord(report, ws.write);
       return c.json({
         importRecord,
         report,
@@ -600,6 +780,7 @@ export function createApp(options: CreateAppOptions): Hono {
     }
 
     if (parsed.data.files && parsed.data.files.length > 0) {
+      const ws = resolveRequestWorkspace(c);
       const report = analyzeRepositoryFiles(
         parsed.data.files.map((f) => ({
           path: f.path,
@@ -611,7 +792,7 @@ export function createApp(options: CreateAppOptions): Hono {
           sourceType: "archive",
         },
       );
-      const importRecord = await store.saveImportRecord(report);
+      const importRecord = await store.saveImportRecord(report, ws.write);
       return c.json({ kind: "repo-analysis", importRecord, report });
     }
 
@@ -698,16 +879,18 @@ export function createApp(options: CreateAppOptions): Hono {
       });
     }
 
+    const ws = resolveRequestWorkspace(c);
     const report = analyzeRepositoryFiles(virtualFiles, {
       sourceLabel: parsed.data.filename,
       sourceType: "archive",
     });
-    const importRecord = await store.saveImportRecord(report);
+    const importRecord = await store.saveImportRecord(report, ws.write);
     return c.json({ kind: "repo-analysis", importRecord, report });
   });
 
   app.get("/api/imports", async (c) => {
-    return c.json({ imports: await store.listImportRecords(25) });
+    const ws = resolveRequestWorkspace(c);
+    return c.json({ imports: await store.listImportRecords(25, ws.scope) });
   });
 
   // Ephemeral dev Ed25519 key generation (never stored on server)
@@ -719,7 +902,8 @@ export function createApp(options: CreateAppOptions): Hono {
   // Pack, sign, export & roundtrip verify
   app.post("/api/skills/:id/pack", async (c) => {
     const id = c.req.param("id");
-    const record = await store.getSkill(id);
+    const ws = resolveRequestWorkspace(c);
+    const record = await store.getSkill(id, ws.scope);
     if (!record) {
       return c.json({ error: `Skill '${id}' not found.` }, 404);
     }
@@ -754,9 +938,62 @@ export function createApp(options: CreateAppOptions): Hono {
     }
   });
 
+  app.post("/api/skills/:id/bundle", async (c) => {
+    const id = c.req.param("id");
+    const ws = resolveRequestWorkspace(c);
+    const record = await store.getSkill(id, ws.scope);
+    if (!record) {
+      return c.json({ error: `Skill '${id}' not found.` }, 404);
+    }
+    const rawBody = await c.req.json().catch(() => ({}));
+    const bodyParsed = PackRequestSchema.safeParse(rawBody);
+    const signingKey =
+      bodyParsed.success && bodyParsed.data.privateKeyPem
+        ? {
+            privateKeyPem: bodyParsed.data.privateKeyPem,
+            publicKeyPem: bodyParsed.data.publicKeyPem,
+          }
+        : undefined;
+    const catalogSkills = (await store.listSkills({ workspaceId: ws.scope })).map((r) => r.skill);
+    try {
+      const bundle = await buildWorkspaceBundle(id, catalogSkills, {
+        workspaceId: ws.scope ?? ws.write,
+        evalConfigVersion: EVAL_CONFIG_VERSION,
+        signingKey,
+      });
+      return c.json({ bundle });
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "Failed to build workspace release bundle." },
+        400,
+      );
+    }
+  });
+
+  app.post("/api/bundles/verify", async (c) => {
+    const body = await c.req.json().catch(() => null);
+    const parsed = VerifyBundleSchema.safeParse(body);
+    if (!parsed.success) {
+      return c.json({ error: "Expected { bundle, expectedPublicKeyPem? }." }, 400);
+    }
+    try {
+      const verifyResult = await verifyWorkspaceBundle(
+        parsed.data.bundle as unknown as WorkspaceReleaseBundle,
+        { expectedPublicKeyPem: parsed.data.expectedPublicKeyPem },
+      );
+      return c.json({ verifyResult });
+    } catch (err) {
+      return c.json(
+        { error: err instanceof Error ? err.message : "Bundle verification failed." },
+        400,
+      );
+    }
+  });
+
   app.get("/api/skills/:id/export", async (c) => {
     const id = c.req.param("id");
-    const record = await store.getSkill(id);
+    const ws = resolveRequestWorkspace(c);
+    const record = await store.getSkill(id, ws.scope);
     if (!record) {
       return c.json({ error: `Skill '${id}' not found.` }, 404);
     }

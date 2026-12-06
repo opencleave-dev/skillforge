@@ -13,6 +13,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Transitive Release Bundles & in-toto Provenance (`@skillforge/core`, API, CLI, Web UI)**: Added `buildWorkspaceBundle` and `verifyWorkspaceBundle` generating deterministic `.skillbundle.json` release bundles with `https://in-toto.io/Statement/v1` provenance statements signed via Ed25519 (`POST /api/skills/:id/bundle`, `POST /api/bundles/verify`, CLI `bundle`, and UI ExportModal builder/verifier).
 - **Workspace Namespace Isolation & SBOMs (`@skillforge/db`, API, CLI, Web UI)**: Added `workspaces` tables and idempotent `workspace_id` migrations in both SQLite and PostgreSQL (`listWorkspaces`, `createWorkspace`, `X-SkillForge-Workspace` / `?workspace=` scoping), `generateWorkspaceSbom` (`GET /api/workspaces/sbom`, CLI `sbom`), top-bar Workspace Switcher + Creator, and Marketplace SBOM Inspector.
 
+### Fixed & Hardened
+
+- **in-toto Provenance Envelope Verification (`@skillforge/core`)**: Extended `buildStatementDigestPayload` to bind `bundleId`, `workspaceId`, `maxEffectiveRisk`, and `lockfileHealthy` into the signed digest payload, and added `validateProvenanceStatement` in `verifyWorkspaceBundle()` to strictly validate `_type`, `predicateType`, subject digests, and predicate fields (rejecting tampered envelopes even when manifest hashes are untouched).
+- **Batched SQLite Catalog Queries (`@skillforge/db`)**: Replaced the `2N + 1` per-skill evaluation/version queries inside `SqliteSkillStore.listSkills()` with batched lookup maps and deterministic `created_at DESC, rowid DESC` latest-evaluation tie-breaking.
+- **Eval Lab & Marketplace UX Polish (`@skillforge/web`)**: Added per-case regression/fix badges (`caseRegressions` / `caseFixes`), a `"Signed release"` toggle on Governance Policy Gate (`archiveSigned`), and cross-run baseline/head selectors inside `EvalLabView`; added `Escape`-key dismissal to the Workspace SBOM modal and empty-workspace quick actions (`Import Repo / Archive`, `Open Authoring Studio`, `Reset Filters`) inside `MarketplaceView`.
+
 ## [0.2.0] - 2026-12-05
 
 ### Added

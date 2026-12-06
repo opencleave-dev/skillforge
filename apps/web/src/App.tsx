@@ -293,9 +293,10 @@ export function App() {
               loading={loading}
               searchInputRef={searchInputRef}
               onOpenStudio={(sk) => {
-                setStudioDraft(sk);
+                setStudioDraft(sk ?? null);
                 setTab("studio");
               }}
+              onOpenImport={() => setTab("import")}
               onRunEval={(id) => {
                 setEvalSkillId(id);
                 setTab("eval");

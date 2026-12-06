@@ -43,8 +43,12 @@ export function EvalLabView({
   const [adapterMode, setAdapterMode] = useState<"deterministic" | "llm">("deterministic");
   const [suites, setSuites] = useState<BenchmarkSuite[]>([]);
   const [trends, setTrends] = useState<EvaluationTrendPoint[]>([]);
+  const [evaluations, setEvaluations] = useState<EvaluationReport[]>([]);
+  const [baselineId, setBaselineId] = useState("");
+  const [currentId, setCurrentId] = useState("");
   const [regression, setRegression] = useState<EvaluationRegressionReport | null>(null);
   const [policyProfile, setPolicyProfile] = useState<PolicyProfileId>("standard-team");
+  const [policySigned, setPolicySigned] = useState(false);
   const [policyResult, setPolicyResult] = useState<PolicyEvaluationResult | null>(null);
   const [report, setReport] = useState<EvaluationReport | null>(
     () =>
@@ -74,17 +78,52 @@ export function EvalLabView({
   }, []);
 
   useEffect(() => {
-    if (!skillId) return;
+    if (!skillId) {
+      setTrends([]);
+      setEvaluations([]);
+      setRegression(null);
+      setPolicyResult(null);
+      return;
+    }
     setPolicyResult(null);
+    setBaselineId("");
+    setCurrentId("");
     api
       .getEvaluationTrends(skillId)
       .then((res) => setTrends(res.trends))
       .catch(() => {});
     api
       .getRegressions(skillId)
-      .then((res) => setRegression(res.comparison))
-      .catch(() => setRegression(null));
+      .then((res) => {
+        setEvaluations(res.evaluations);
+        setRegression(res.comparison);
+        if (res.comparison) {
+          setBaselineId(res.comparison.baselineId);
+          setCurrentId(res.comparison.currentId);
+        }
+      })
+      .catch(() => {
+        setEvaluations([]);
+        setRegression(null);
+      });
   }, [skillId]);
+
+  async function compareRuns(nextBaselineId: string, nextCurrentId: string) {
+    if (!skillId || !nextBaselineId || !nextCurrentId) return;
+    setBaselineId(nextBaselineId);
+    setCurrentId(nextCurrentId);
+    setError(null);
+    try {
+      const res = await api.getRegressions(skillId, {
+        baselineId: nextBaselineId,
+        currentId: nextCurrentId,
+      });
+      setEvaluations(res.evaluations);
+      setRegression(res.comparison);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to compare evaluation runs");
+    }
+  }
 
   const llmAdapter = modelAdapters.find((m) => m.mode === "llm-configured" && m.configured);
   const llmConfigured = Boolean(llmAdapter);
@@ -102,7 +141,10 @@ export function EvalLabView({
     setBusy(true);
     setError(null);
     try {
-      const res = await api.checkPolicy(skillId, { profileId: policyProfile });
+      const res = await api.checkPolicy(skillId, {
+        profileId: policyProfile,
+        archiveSigned: policySigned,
+      });
       setPolicyResult(res.policyResult);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Policy check failed");
@@ -124,7 +166,12 @@ export function EvalLabView({
         api.getRegressions(skillId),
       ]);
       setTrends(tRes.trends);
+      setEvaluations(rRes.evaluations);
       setRegression(rRes.comparison);
+      if (rRes.comparison) {
+        setBaselineId(rRes.comparison.baselineId);
+        setCurrentId(rRes.comparison.currentId);
+      }
       await onEvaluated();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Evaluation failed");
@@ -381,7 +428,16 @@ export function EvalLabView({
                   <Shield className="w-3.5 h-3.5 text-cyan-400" />
                   Governance Policy Gate
                 </h3>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="flex items-center gap-1.5 text-[11px] font-normal sf-muted cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={policySigned}
+                      onChange={(e) => setPolicySigned(e.target.checked)}
+                      className="accent-cyan-500"
+                    />
+                    Signed release
+                  </label>
                   <select
                     value={policyProfile}
                     onChange={(e) => setPolicyProfile(e.target.value as PolicyProfileId)}
@@ -456,6 +512,36 @@ export function EvalLabView({
                   </span>
                 )}
               </div>
+              {evaluations.length >= 2 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
+                  <select
+                    value={baselineId}
+                    aria-label="Baseline evaluation run"
+                    onChange={(e) => void compareRuns(e.target.value, currentId)}
+                    className="sf-inset rounded px-2 py-1 font-mono"
+                  >
+                    {evaluations.map((ev) => (
+                      <option key={ev.id} value={ev.id}>
+                        Base: {ev.skillVersion} ({ev.metrics.compositeScore.toFixed(1)}) •{" "}
+                        {ev.id.slice(0, 8)}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={currentId}
+                    aria-label="Current evaluation run"
+                    onChange={(e) => void compareRuns(baselineId, e.target.value)}
+                    className="sf-inset rounded px-2 py-1 font-mono"
+                  >
+                    {evaluations.map((ev) => (
+                      <option key={ev.id} value={ev.id}>
+                        Head: {ev.skillVersion} ({ev.metrics.compositeScore.toFixed(1)}) •{" "}
+                        {ev.id.slice(0, 8)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               {regression ? (
                 <div className="space-y-2 text-xs">
                   <div className="grid grid-cols-4 gap-2 font-mono text-[11px]">
@@ -494,6 +580,26 @@ export function EvalLabView({
                     </div>
                   </div>
                   <p className="text-[11px] sf-muted">{regression.summary}</p>
+                  {(regression.caseRegressions.length > 0 || regression.caseFixes.length > 0) && (
+                    <div className="space-y-1 pt-0.5 text-[11px] font-mono">
+                      {regression.caseRegressions.map((c) => (
+                        <div
+                          key={`reg-${c.caseId}`}
+                          className="rounded border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-rose-300"
+                        >
+                          [-REGRESSION] {c.name}: {c.details}
+                        </div>
+                      ))}
+                      {regression.caseFixes.map((c) => (
+                        <div
+                          key={`fix-${c.caseId}`}
+                          className="rounded border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-emerald-300"
+                        >
+                          [+FIXED] {c.name}: {c.details}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               ) : (
                 <p className="text-xs sf-muted">

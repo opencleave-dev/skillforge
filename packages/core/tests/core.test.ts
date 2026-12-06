@@ -638,6 +638,24 @@ describe("@skillforge/core analyzer, packager, evaluator & sandbox", () => {
     expect(wrongKeyBundle.valid).toBe(false);
     expect(wrongKeyBundle.signatureVerified).toBe(false);
 
+    // Tampered in-toto provenance predicate / subject must fail even if digests match
+    const tamperedPredBundle = structuredClone(bundle);
+    tamperedPredBundle.provenance.predicate.maxEffectiveRisk = "low";
+    tamperedPredBundle.provenance.predicate.workspaceId = "tampered-ws";
+    const tamperedPredRes = await verifyWorkspaceBundle(tamperedPredBundle, {
+      expectedPublicKeyPem: signerA.publicKeyPem,
+    });
+    expect(tamperedPredRes.valid).toBe(false);
+    expect(tamperedPredRes.errors.some((e) => e.includes("Provenance predicate"))).toBe(true);
+
+    const tamperedSubjBundle = structuredClone(bundle);
+    tamperedSubjBundle.provenance.subject[0]!.digest.sha256 = "0".repeat(64);
+    const tamperedSubjRes = await verifyWorkspaceBundle(tamperedSubjBundle, {
+      expectedPublicKeyPem: signerA.publicKeyPem,
+    });
+    expect(tamperedSubjRes.valid).toBe(false);
+    expect(tamperedSubjRes.errors.some((e) => e.includes("Provenance subject SHA-256"))).toBe(true);
+
     const sbom = generateWorkspaceSbom(SEEDED_DEMO_SKILLS, "prod");
     expect(sbom.totalSkills).toBe(SEEDED_DEMO_SKILLS.length);
     expect(sbom.healthyDag).toBe(true);

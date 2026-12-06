@@ -13,15 +13,86 @@ import { sha256Text, signPayloadWithKey, verifyChecksumsSignature } from "./sign
 
 const BUNDLE_SIGNED_FILE = "BUNDLE_DIGEST.sha256";
 
-function buildStatementDigestPayload(
-  rootSkillId: string,
-  rootVersion: string,
-  manifestDigests: Record<string, string>,
-): string {
-  const lines = Object.entries(manifestDigests)
+function buildStatementDigestPayload(params: {
+  bundleId: string;
+  workspaceId: string;
+  rootSkillId: string;
+  rootVersion: string;
+  maxEffectiveRisk: RiskClass;
+  lockfileHealthy: boolean;
+  manifestDigests: Record<string, string>;
+}): string {
+  const lines = Object.entries(params.manifestDigests)
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([id, sha]) => `${sha}  ${id}`);
-  return `root:${rootSkillId}@${rootVersion}\n${lines.join("\n")}\n`;
+  return [
+    `bundle:${params.bundleId}`,
+    `workspace:${params.workspaceId}`,
+    `root:${params.rootSkillId}@${params.rootVersion}`,
+    `risk:${params.maxEffectiveRisk}`,
+    `healthy:${String(params.lockfileHealthy)}`,
+    ...lines,
+    "",
+  ].join("\n");
+}
+
+function validateProvenanceStatement(
+  bundle: WorkspaceReleaseBundle,
+  computedDigests: Record<string, string>,
+  errors: string[],
+): void {
+  const prov = bundle.provenance;
+  if (!prov || typeof prov !== "object") {
+    errors.push("Missing in-toto provenance statement in release bundle.");
+    return;
+  }
+  if (prov._type !== "https://in-toto.io/Statement/v1") {
+    errors.push(`Unsupported provenance _type '${String(prov._type)}'.`);
+  }
+  if (prov.predicateType !== "https://skillforge.dev/attestations/skill-release/v1") {
+    errors.push(`Unsupported provenance predicateType '${String(prov.predicateType)}'.`);
+  }
+
+  const expectedSubjects = new Map(
+    Object.entries(computedDigests).map(([id, sha]) => [`skillforge://skill/${id}`, sha]),
+  );
+  if (!Array.isArray(prov.subject) || prov.subject.length !== expectedSubjects.size) {
+    errors.push("Provenance subject count mismatch against resolved bundle skills.");
+  } else {
+    const seen = new Set<string>();
+    for (const sub of prov.subject) {
+      const expectedSha = expectedSubjects.get(sub.name);
+      if (!expectedSha || seen.has(sub.name)) {
+        errors.push(`Unexpected or duplicate provenance subject '${String(sub.name)}'.`);
+        continue;
+      }
+      seen.add(sub.name);
+      if (sub.digest?.sha256 !== expectedSha) {
+        errors.push(`Provenance subject SHA-256 mismatch for '${sub.name}'.`);
+      }
+    }
+  }
+
+  const pred = prov.predicate;
+  if (!pred || typeof pred !== "object") {
+    errors.push("Missing provenance predicate block.");
+    return;
+  }
+  if (pred.bundleId !== bundle.bundleId) {
+    errors.push("Provenance predicate bundleId mismatch.");
+  }
+  if (pred.workspaceId !== bundle.workspaceId) {
+    errors.push("Provenance predicate workspaceId mismatch.");
+  }
+  if (pred.lockfileHealthy !== bundle.lockfile.healthy) {
+    errors.push("Provenance predicate lockfileHealthy mismatch.");
+  }
+  if (pred.maxEffectiveRisk !== bundle.lockfile.maxEffectiveRisk) {
+    errors.push("Provenance predicate maxEffectiveRisk mismatch.");
+  }
+  if (pred.resolvedSkillCount !== bundle.lockfile.resolvedSkills.length) {
+    errors.push("Provenance predicate resolvedSkillCount mismatch.");
+  }
 }
 
 /**
@@ -92,11 +163,15 @@ export async function buildWorkspaceBundle(
     evalConfigVersion: options.evalConfigVersion,
   });
 
-  const digestPayload = buildStatementDigestPayload(
-    lockfile.rootSkillId,
-    lockfile.rootVersion,
+  const digestPayload = buildStatementDigestPayload({
+    bundleId,
+    workspaceId,
+    rootSkillId: lockfile.rootSkillId,
+    rootVersion: lockfile.rootVersion,
+    maxEffectiveRisk: lockfile.maxEffectiveRisk,
+    lockfileHealthy: lockfile.healthy,
     manifestDigests,
-  );
+  });
   const bundleDigestSha256 = await sha256Text(digestPayload);
   const signature = options.signingKey
     ? await signPayloadWithKey(digestPayload, options.signingKey.privateKeyPem, {
@@ -142,6 +217,13 @@ export async function verifyWorkspaceBundle(
     }
   }
 
+  if (bundle.skills.length !== bundle.lockfile.resolvedSkills.length) {
+    errors.push("Bundle skills count does not match resolved lockfile closure.");
+  }
+  if (Object.keys(bundle.manifestDigests).length !== Object.keys(computedDigests).length) {
+    errors.push("Bundle manifestDigests map contains unexpected or missing entries.");
+  }
+
   for (const lockEntry of bundle.lockfile.resolvedSkills) {
     if (!computedDigests[lockEntry.skillId]) {
       errors.push(`Locked skill '${lockEntry.skillId}' is missing from bundle skills array.`);
@@ -150,16 +232,22 @@ export async function verifyWorkspaceBundle(
     }
   }
 
-  const digestPayload = buildStatementDigestPayload(
-    bundle.lockfile.rootSkillId,
-    bundle.lockfile.rootVersion,
-    computedDigests,
-  );
+  const digestPayload = buildStatementDigestPayload({
+    bundleId: bundle.bundleId,
+    workspaceId: bundle.workspaceId,
+    rootSkillId: bundle.lockfile.rootSkillId,
+    rootVersion: bundle.lockfile.rootVersion,
+    maxEffectiveRisk: bundle.lockfile.maxEffectiveRisk,
+    lockfileHealthy: bundle.lockfile.healthy,
+    manifestDigests: computedDigests,
+  });
   const actualBundleDigest = await sha256Text(digestPayload);
   const digestMatches = actualBundleDigest === bundle.bundleDigestSha256 && errors.length === 0;
   if (actualBundleDigest !== bundle.bundleDigestSha256) {
     errors.push("Bundle root SHA-256 digest mismatch.");
   }
+
+  validateProvenanceStatement(bundle, computedDigests, errors);
 
   const recomputedLock = await resolveSkillLockfile(
     bundle.lockfile.rootSkillId,

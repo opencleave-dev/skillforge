@@ -110,7 +110,8 @@ async function main() {
     await page.getByText("Permissions & Tool Contract").waitFor({ state: "visible" });
     await page.getByRole("button", { name: "Workspace SBOM" }).click();
     await page.getByText(/skillforge-sbom\/v1/i).waitFor({ state: "visible" });
-    await page.getByLabel("Close SBOM modal").click();
+    await page.keyboard.press("Escape");
+    await page.getByText(/skillforge-sbom\/v1/i).waitFor({ state: "hidden" });
     await page.evaluate(() => window.scrollTo(0, 0));
     await page.screenshot({
       path: path.join(screenshotsDir, "marketplace.png"),
@@ -166,6 +167,12 @@ async function main() {
     await page.getByText(/Evaluation History Trend/i).waitFor({ state: "visible" });
     await page.getByRole("button", { name: "Run Policy Gate" }).click();
     await page.getByText(/POLICY (PASSED|FAILED)/i).waitFor({ state: "visible" });
+    await page.getByLabel("Policy compliance profile").selectOption("strict-enterprise");
+    await page.getByLabel("Signed release").check();
+    await page.getByRole("button", { name: "Run Policy Gate" }).click();
+    await page.getByText(/POLICY (PASSED|FAILED) \(strict-enterprise\)/i).waitFor({
+      state: "visible",
+    });
     await page.getByText(/Model\/Runtime Compatibility Matrix/i).waitFor({
       state: "visible",
     });
@@ -198,7 +205,8 @@ async function main() {
     await page.getByLabel("Create workspace").click();
     await page.getByLabel("New workspace slug").fill("staging");
     await page.getByRole("button", { name: "Create", exact: true }).click();
-    await page.getByText("No matching skills found").waitFor({ state: "visible" });
+    await page.getByText("This workspace has no skills yet").waitFor({ state: "visible" });
+    await page.getByRole("button", { name: "Open Authoring Studio" }).waitFor({ state: "visible" });
     await page.getByLabel("Active workspace").selectOption("default");
     await page.getByText("PR Review Gatekeeper").waitFor({ state: "visible" });
 

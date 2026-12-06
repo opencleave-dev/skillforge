@@ -13,8 +13,10 @@ import {
   Download,
   FileSpreadsheet,
   FlaskConical,
+  FolderInput,
   GitCompare,
   Package,
+  Plus,
   Search,
   Shield,
   Sparkles,
@@ -29,12 +31,14 @@ export function MarketplaceView({
   loading,
   searchInputRef,
   onOpenStudio,
+  onOpenImport,
   onRunEval,
 }: {
   skills: SkillCatalogRecord[];
   loading: boolean;
   searchInputRef: React.RefObject<HTMLInputElement | null>;
-  onOpenStudio: (skill: SkillPackage) => void;
+  onOpenStudio: (skill?: SkillPackage) => void;
+  onOpenImport: () => void;
   onRunEval: (skillId: string) => void;
 }) {
   const [search, setSearch] = useState("");
@@ -105,13 +109,16 @@ export function MarketplaceView({
   );
 
   useEffect(() => {
-    if (!showCompare) return;
+    if (!showCompare && !showSbom) return;
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") setShowCompare(false);
+      if (e.key === "Escape") {
+        setShowCompare(false);
+        setShowSbom(false);
+      }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [showCompare]);
+  }, [showCompare, showSbom]);
 
   function toggleCompare(id: string) {
     setCompareIds((prev) => {
@@ -272,14 +279,52 @@ export function MarketplaceView({
         >
           {loading ? (
             <div className="col-span-full sf-panel rounded-xl p-8 text-center text-sm sf-muted">
-              Loading skill packages from SQLite registry…
+              Loading skill packages from registry…
             </div>
           ) : filtered.length === 0 ? (
-            <div className="col-span-full sf-panel rounded-xl p-8 text-center space-y-2">
-              <p className="text-sm font-medium">No matching skills found</p>
-              <p className="text-xs sf-muted">
-                Adjust filters or import a repository / create a new skill in Studio.
+            <div className="col-span-full sf-panel rounded-xl p-8 text-center space-y-3">
+              <p className="text-sm font-medium">
+                {skills.length === 0
+                  ? "This workspace has no skills yet"
+                  : "No matching skills found"}
               </p>
+              <p className="text-xs sf-muted">
+                {skills.length === 0
+                  ? "Import a repository or release archive, or author a brand-new skill in Studio."
+                  : "Adjust filters or reset them to browse all skills in this workspace."}
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                {skills.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearch("");
+                      setCategory("all");
+                      setRisk("all");
+                      setRuntime("all");
+                    }}
+                    className="px-3 py-1.5 rounded-lg text-xs font-medium sf-panel-2 hover:border-amber-500/50"
+                  >
+                    Reset Filters
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onOpenImport}
+                  className="px-3 py-1.5 rounded-lg text-xs font-medium sf-panel-2 hover:border-cyan-500/50 flex items-center gap-1.5"
+                >
+                  <FolderInput className="w-3.5 h-3.5 text-cyan-400" />
+                  Import Repo / Archive
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenStudio()}
+                  className="px-3 py-1.5 rounded-lg text-xs font-medium bg-amber-500 text-slate-950 hover:bg-amber-400 flex items-center gap-1.5"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Open Authoring Studio
+                </button>
+              </div>
             </div>
           ) : (
             filtered.map((rec) => {

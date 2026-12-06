@@ -270,7 +270,7 @@ export class SqliteSkillStore implements SkillStore {
   private getLatestEvaluation(skillId: string): EvaluationReport | undefined {
     const row = this.db
       .prepare(
-        "SELECT report_json FROM evaluation_runs WHERE skill_id = ? ORDER BY created_at DESC LIMIT 1",
+        "SELECT report_json FROM evaluation_runs WHERE skill_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
       )
       .get(skillId) as { report_json: string } | undefined;
     if (!row) return undefined;
@@ -285,30 +285,72 @@ export class SqliteSkillStore implements SkillStore {
   }
 
   listSkills(filter: SkillListFilter = {}): SkillCatalogRecord[] {
-    const rows =
-      filter.workspaceId && filter.workspaceId !== "all"
-        ? (this.db
-            .prepare("SELECT * FROM skills WHERE workspace_id = ? ORDER BY updated_at DESC")
-            .all(normalizeWorkspaceId(filter.workspaceId)) as Array<{
-            id: string;
-            manifest_json: string;
-            validation_json: string;
-            created_at: string;
-            updated_at: string;
-          }>)
-        : (this.db.prepare("SELECT * FROM skills ORDER BY updated_at DESC").all() as Array<{
-            id: string;
-            manifest_json: string;
-            validation_json: string;
-            created_at: string;
-            updated_at: string;
-          }>);
+    const hasWs = Boolean(filter.workspaceId && filter.workspaceId !== "all");
+    const ws = hasWs ? normalizeWorkspaceId(filter.workspaceId) : null;
+    const rows = ws
+      ? (this.db
+          .prepare("SELECT * FROM skills WHERE workspace_id = ? ORDER BY updated_at DESC")
+          .all(ws) as Array<{
+          id: string;
+          manifest_json: string;
+          validation_json: string;
+          created_at: string;
+          updated_at: string;
+        }>)
+      : (this.db.prepare("SELECT * FROM skills ORDER BY updated_at DESC").all() as Array<{
+          id: string;
+          manifest_json: string;
+          validation_json: string;
+          created_at: string;
+          updated_at: string;
+        }>);
+
+    if (rows.length === 0) return [];
+
+    // Batch latest evaluations and version counts to avoid 2N+1 per-skill queries.
+    const evalRows = ws
+      ? (this.db
+          .prepare(
+            "SELECT skill_id, report_json FROM evaluation_runs WHERE workspace_id = ? ORDER BY created_at DESC, rowid DESC",
+          )
+          .all(ws) as Array<{ skill_id: string; report_json: string }>)
+      : (this.db
+          .prepare(
+            "SELECT skill_id, report_json FROM evaluation_runs ORDER BY created_at DESC, rowid DESC",
+          )
+          .all() as Array<{ skill_id: string; report_json: string }>);
+
+    const latestEvalBySkill = new Map<string, EvaluationReport>();
+    for (const er of evalRows) {
+      if (!latestEvalBySkill.has(er.skill_id)) {
+        latestEvalBySkill.set(er.skill_id, JSON.parse(er.report_json) as EvaluationReport);
+      }
+    }
+
+    const versionRows = ws
+      ? (this.db
+          .prepare(
+            `SELECT v.skill_id, COUNT(*) AS cnt
+             FROM skill_versions v
+             INNER JOIN skills s ON s.id = v.skill_id
+             WHERE s.workspace_id = ?
+             GROUP BY v.skill_id`,
+          )
+          .all(ws) as Array<{ skill_id: string; cnt: number }>)
+      : (this.db
+          .prepare("SELECT skill_id, COUNT(*) AS cnt FROM skill_versions GROUP BY skill_id")
+          .all() as Array<{ skill_id: string; cnt: number }>);
+
+    const versionCountBySkill = new Map<string, number>();
+    for (const vr of versionRows) {
+      versionCountBySkill.set(vr.skill_id, vr.cnt);
+    }
 
     const records: SkillCatalogRecord[] = rows.map((row) => ({
       skill: JSON.parse(row.manifest_json) as SkillPackage,
       validation: JSON.parse(row.validation_json) as ValidationResult,
-      latestEvaluation: this.getLatestEvaluation(row.id),
-      versionCount: this.getVersionCount(row.id),
+      latestEvaluation: latestEvalBySkill.get(row.id),
+      versionCount: versionCountBySkill.get(row.id) ?? 0,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     }));

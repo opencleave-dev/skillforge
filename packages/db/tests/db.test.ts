@@ -523,6 +523,21 @@ describe("@skillforge/db SqliteSkillStore", () => {
     const evals = store.listEvaluations(base.id, "default");
     expect(evals.length).toBeGreaterThanOrEqual(1);
     expect(store.getEvaluationById(evals[0]!.id)?.id).toBe(evals[0]!.id);
+
+    // Verify batched listSkills() returns accurate versionCount and latest evaluation across updates
+    store.upsertSkill(
+      { ...base, version: "1.9.1" },
+      { workspaceId: "default", changelog: "Patch" },
+    );
+    const latestTs = new Date().toISOString();
+    const runOlder = { ...evals[0]!, id: "eval-batch-older", createdAt: latestTs };
+    const runNewer = { ...evals[0]!, id: "eval-batch-newer", createdAt: latestTs };
+    store.saveEvaluationRun(runOlder, "default");
+    store.saveEvaluationRun(runNewer, "default");
+    const defaultRecords = store.listSkills({ workspaceId: "default" });
+    const baseRec = defaultRecords.find((r) => r.skill.id === base.id);
+    expect(baseRec?.versionCount).toBe(2);
+    expect(baseRec?.latestEvaluation?.id).toBe("eval-batch-newer");
     store.close();
   });
 });

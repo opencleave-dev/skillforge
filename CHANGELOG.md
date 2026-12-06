@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-06
+
+### Added
+
+- **Governance Policy Engine (`@skillforge/core`, API, CLI, Web UI)**: Declarative release gates (`strict-enterprise`, `standard-team`, `permissive-oss`) enforcing risk tier ceilings, unrestricted network/subprocess bans, SPDX license allowlists, minimum evaluation scores, security test coverage, DAG acyclicity, and optional Ed25519 signature checks (`evaluateSkillPolicy`, `GET /api/policies`, `POST /api/skills/:id/policy-check`, CLI `policy`, and UI Policy Gate panel).
+- **Token/USD Usage Accounting & Regression Diffing (`@skillforge/core`, `@skillforge/db`, API, CLI, Web UI)**: Upgraded `EvaluationReport` (`eval-config/3.0.0`) with honest usage accounting (`zero-local` for offline deterministic runs; `api-reported` / `deterministic-char-estimate` on live LLM adapters) and added `compareEvaluationRuns` (`POST /api/evaluations/compare`, `GET /api/skills/:id/regressions`, CLI `eval-diff` + `test --baseline --fail-on-regression`, and Eval Lab Regression Diff view).
+- **Transitive Release Bundles & in-toto Provenance (`@skillforge/core`, API, CLI, Web UI)**: Added `buildWorkspaceBundle` and `verifyWorkspaceBundle` generating deterministic `.skillbundle.json` release bundles with `https://in-toto.io/Statement/v1` provenance statements signed via Ed25519 (`POST /api/skills/:id/bundle`, `POST /api/bundles/verify`, CLI `bundle`, and UI ExportModal builder/verifier).
+- **Workspace Namespace Isolation & SBOMs (`@skillforge/db`, API, CLI, Web UI)**: Added `workspaces` tables and idempotent `workspace_id` migrations in both SQLite and PostgreSQL (`listWorkspaces`, `createWorkspace`, `X-SkillForge-Workspace` / `?workspace=` scoping), `generateWorkspaceSbom` (`GET /api/workspaces/sbom`, CLI `sbom`), top-bar Workspace Switcher + Creator, and Marketplace SBOM Inspector.
+
 ## [0.2.0] - 2026-12-05
 
 ### Added

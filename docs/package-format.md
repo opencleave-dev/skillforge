@@ -37,10 +37,12 @@ CHECKSUMS.sha256           # Sorted SHA-256 digests verified on unpack/re-import
 SIGNATURE.ed25519.json     # Optional WebCrypto Ed25519 detached signature over CHECKSUMS.sha256
 ```
 
-## Ed25519 Provenance Signatures & Lockfiles
+## Ed25519 Provenance Signatures, Lockfiles & Release Bundles
 
 - **Archive Signing (`SIGNATURE.ed25519.json`)**: Generated when passing `--sign <privateKey.pem>` to `skillforge pack` or signing in `ExportModal`. Embeds `{ algorithm: "Ed25519", signedFile: "CHECKSUMS.sha256", fingerprint, publicKeyPem, signatureBase64, signedAt }`. Verification (`skillforge verify --pubkey <publicKey.pem>`) fails if the signature is invalid, missing when a trusted key is required, or issued by a different keypair.
 - **Transitive Dependency Lockfiles (`skillforge.lock.json`)**: Emitted by `skillforge lock` or `GET /api/skills/:id/lock`, pinning resolved versions, canonical manifest SHA-256 digests, cumulative tool requirements, maximum effective risk, and cycle/conflict checks across the full transitive dependency closure.
+- **Transitive Release Bundles (`.skillbundle.json`) & `in-toto` Provenance**: Generated via `skillforge bundle` or `POST /api/skills/:id/bundle` (`skillforge-bundle/v1`), packaging resolved skill manifests, per-skill SHA-256 digests, root `bundleDigestSha256`, an `in-toto` v1 statement (`https://skillforge.dev/attestations/skill-release/v1`), and optional Ed25519 bundle signature (`BUNDLE_DIGEST.sha256`).
+- **Workspace SBOMs (`skillforge-sbom/v1`)**: Generated via `skillforge sbom` or `GET /api/workspaces/sbom`, auditing license counts, risk tier breakdown, external tool dependencies, and DAG health per workspace.
 
 ## Interoperable Export Targets
 

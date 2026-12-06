@@ -1,6 +1,6 @@
 {
   "name": "@skillforge/db",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Durable relational SQLite and PostgreSQL stores for SkillForge.",
   "type": "module",
   "exports": {

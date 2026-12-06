@@ -15,17 +15,28 @@ import {
   type SkillPackage,
   type SkillVersionRecord,
   type ValidationResult,
+  type WorkspaceRecord,
 } from "@skillforge/core";
 import {
   SqliteSkillStore,
+  filterAndSortCatalogRecords,
+  normalizeWorkspaceId,
   type ImportHistoryEntry,
   type SkillListFilter,
   type SkillStore,
 } from "./store.js";
 
 export const POSTGRES_MIGRATIONS = `
+CREATE TABLE IF NOT EXISTS workspaces (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS skills (
   id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL DEFAULT 'default',
   name TEXT NOT NULL,
   latest_version TEXT NOT NULL,
   category TEXT NOT NULL,
@@ -37,6 +48,8 @@ CREATE TABLE IF NOT EXISTS skills (
   created_at TIMESTAMPTZ NOT NULL,
   updated_at TIMESTAMPTZ NOT NULL
 );
+
+ALTER TABLE skills ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT 'default';
 
 CREATE TABLE IF NOT EXISTS skill_versions (
   id TEXT PRIMARY KEY,
@@ -69,6 +82,7 @@ CREATE TABLE IF NOT EXISTS benchmark_suites (
 
 CREATE TABLE IF NOT EXISTS evaluation_runs (
   id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL DEFAULT 'default',
   skill_id TEXT NOT NULL REFERENCES skills(id) ON DELETE CASCADE,
   skill_version TEXT NOT NULL,
   benchmark_id TEXT NOT NULL,
@@ -86,8 +100,11 @@ CREATE TABLE IF NOT EXISTS evaluation_runs (
   created_at TIMESTAMPTZ NOT NULL
 );
 
+ALTER TABLE evaluation_runs ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT 'default';
+
 CREATE TABLE IF NOT EXISTS import_records (
   id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL DEFAULT 'default',
   source_type TEXT NOT NULL,
   source_label TEXT NOT NULL,
   repository_url TEXT,
@@ -96,6 +113,8 @@ CREATE TABLE IF NOT EXISTS import_records (
   report_json JSONB NOT NULL,
   created_at TIMESTAMPTZ NOT NULL
 );
+
+ALTER TABLE import_records ADD COLUMN IF NOT EXISTS workspace_id TEXT NOT NULL DEFAULT 'default';
 `;
 
 export interface PgQueryResult<T = Record<string, unknown>> {
@@ -118,19 +137,25 @@ export interface AsyncSkillStore {
   readonly driver: "sqlite" | "postgres";
   init(): Promise<void>;
   seedIfEmpty(): Promise<void>;
+  listWorkspaces(): Promise<WorkspaceRecord[]>;
+  createWorkspace(id: string, name: string, description?: string): Promise<WorkspaceRecord>;
   listSkills(filter?: SkillListFilter): Promise<SkillCatalogRecord[]>;
-  getSkill(id: string): Promise<SkillCatalogRecord | null>;
-  upsertSkill(pkg: SkillPackage, options?: { changelog?: string }): Promise<SkillCatalogRecord>;
+  getSkill(id: string, workspaceId?: string): Promise<SkillCatalogRecord | null>;
+  upsertSkill(
+    pkg: SkillPackage,
+    options?: { changelog?: string; workspaceId?: string },
+  ): Promise<SkillCatalogRecord>;
   deleteSkill(id: string): Promise<boolean>;
   listVersions(skillId: string): Promise<SkillVersionRecord[]>;
   getVersion(skillId: string, version: string): Promise<SkillVersionRecord | null>;
   listBenchmarkSuites(): Promise<BenchmarkSuite[]>;
-  saveEvaluationRun(report: EvaluationReport): Promise<void>;
-  listEvaluations(skillId?: string): Promise<EvaluationReport[]>;
-  getEvaluationTrends(skillId?: string): Promise<EvaluationTrendPoint[]>;
-  saveImportRecord(report: RepoAnalysisReport): Promise<ImportHistoryEntry>;
-  listImportRecords(limit?: number): Promise<ImportHistoryEntry[]>;
-  getDependencyGraph(): Promise<DependencyGraphReport>;
+  saveEvaluationRun(report: EvaluationReport, workspaceId?: string): Promise<void>;
+  listEvaluations(skillId?: string, workspaceId?: string): Promise<EvaluationReport[]>;
+  getEvaluationById(id: string): Promise<EvaluationReport | null>;
+  getEvaluationTrends(skillId?: string, workspaceId?: string): Promise<EvaluationTrendPoint[]>;
+  saveImportRecord(report: RepoAnalysisReport, workspaceId?: string): Promise<ImportHistoryEntry>;
+  listImportRecords(limit?: number, workspaceId?: string): Promise<ImportHistoryEntry[]>;
+  getDependencyGraph(workspaceId?: string): Promise<DependencyGraphReport>;
   close(): Promise<void>;
 }
 
@@ -154,6 +179,52 @@ export class PostgresSkillStore implements AsyncSkillStore {
 
   async init(): Promise<void> {
     await this.pool.query(POSTGRES_MIGRATIONS);
+    await this.pool.query(
+      `INSERT INTO workspaces (id, name, description, created_at)
+       VALUES ('default', 'Default Workspace', 'Primary SkillForge skill catalog and evaluation workspace.', $1)
+       ON CONFLICT (id) DO NOTHING`,
+      [new Date().toISOString()],
+    );
+  }
+
+  async listWorkspaces(): Promise<WorkspaceRecord[]> {
+    const res = await this.pool.query<{
+      id: string;
+      name: string;
+      description: string;
+      created_at: string;
+      skill_count: string | number;
+    }>(
+      `SELECT w.id, w.name, w.description, w.created_at, COUNT(s.id) AS skill_count
+       FROM workspaces w
+       LEFT JOIN skills s ON s.workspace_id = w.id
+       GROUP BY w.id, w.name, w.description, w.created_at
+       ORDER BY CASE WHEN w.id = 'default' THEN 0 ELSE 1 END, w.created_at ASC`,
+    );
+    return res.rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      description: r.description,
+      createdAt: String(r.created_at),
+      skillCount: Number(r.skill_count ?? 0),
+    }));
+  }
+
+  async createWorkspace(
+    id: string,
+    name: string,
+    description: string = "",
+  ): Promise<WorkspaceRecord> {
+    const cleanId = normalizeWorkspaceId(id);
+    const now = new Date().toISOString();
+    await this.pool.query(
+      `INSERT INTO workspaces (id, name, description, created_at)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, description = EXCLUDED.description`,
+      [cleanId, name.trim() || cleanId, description.trim(), now],
+    );
+    const all = await this.listWorkspaces();
+    return all.find((w) => w.id === cleanId)!;
   }
 
   async seedIfEmpty(): Promise<void> {
@@ -229,16 +300,28 @@ export class PostgresSkillStore implements AsyncSkillStore {
   }
 
   async listSkills(filter: SkillListFilter = {}): Promise<SkillCatalogRecord[]> {
+    const hasWs = Boolean(filter.workspaceId && filter.workspaceId !== "all");
     const [skillsRes, latestEvalRes, versionCountRes] = await Promise.all([
-      this.pool.query<{
-        id: string;
-        manifest_json: unknown;
-        validation_json: unknown;
-        created_at: string;
-        updated_at: string;
-      }>(
-        "SELECT id, manifest_json, validation_json, created_at, updated_at FROM skills ORDER BY updated_at DESC",
-      ),
+      hasWs
+        ? this.pool.query<{
+            id: string;
+            manifest_json: unknown;
+            validation_json: unknown;
+            created_at: string;
+            updated_at: string;
+          }>(
+            "SELECT id, manifest_json, validation_json, created_at, updated_at FROM skills WHERE workspace_id = $1 ORDER BY updated_at DESC",
+            [normalizeWorkspaceId(filter.workspaceId)],
+          )
+        : this.pool.query<{
+            id: string;
+            manifest_json: unknown;
+            validation_json: unknown;
+            created_at: string;
+            updated_at: string;
+          }>(
+            "SELECT id, manifest_json, validation_json, created_at, updated_at FROM skills ORDER BY updated_at DESC",
+          ),
       this.pool.query<{ skill_id: string; report_json: unknown }>(
         "SELECT DISTINCT ON (skill_id) skill_id, report_json FROM evaluation_runs ORDER BY skill_id, created_at DESC",
       ),
@@ -254,7 +337,7 @@ export class PostgresSkillStore implements AsyncSkillStore {
       versionCountRes.rows.map((r) => [r.skill_id, Number(r.cnt ?? 0)]),
     );
 
-    let records: SkillCatalogRecord[] = skillsRes.rows.map((row) => ({
+    const records: SkillCatalogRecord[] = skillsRes.rows.map((row) => ({
       skill: parseJsonColumn<SkillPackage>(row.manifest_json),
       validation: parseJsonColumn<ValidationResult>(row.validation_json),
       latestEvaluation: latestBySkill.get(row.id),
@@ -263,45 +346,31 @@ export class PostgresSkillStore implements AsyncSkillStore {
       updatedAt: String(row.updated_at),
     }));
 
-    if (filter.search?.trim()) {
-      const q = filter.search.trim().toLowerCase();
-      records = records.filter((r) => {
-        const s = r.skill;
-        return (
-          s.id.toLowerCase().includes(q) ||
-          s.name.toLowerCase().includes(q) ||
-          s.description.toLowerCase().includes(q) ||
-          (s.keywords ?? []).some((k) => k.toLowerCase().includes(q))
-        );
-      });
-    }
-    if (filter.category && filter.category !== "all") {
-      records = records.filter((r) => r.skill.category === filter.category);
-    }
-    if (filter.risk && filter.risk !== "all") {
-      records = records.filter((r) => r.skill.permissions.riskClass === filter.risk);
-    }
-    if (filter.runtime && filter.runtime !== "all") {
-      records = records.filter((r) =>
-        r.skill.compatibility.runtimes.includes(
-          filter.runtime as SkillPackage["compatibility"]["runtimes"][number],
-        ),
-      );
-    }
-    return records;
+    return filterAndSortCatalogRecords(records, filter);
   }
 
-  async getSkill(id: string): Promise<SkillCatalogRecord | null> {
-    const res = await this.pool.query<{
-      id: string;
-      manifest_json: unknown;
-      validation_json: unknown;
-      created_at: string;
-      updated_at: string;
-    }>(
-      "SELECT id, manifest_json, validation_json, created_at, updated_at FROM skills WHERE id = $1",
-      [id],
-    );
+  async getSkill(id: string, workspaceId?: string): Promise<SkillCatalogRecord | null> {
+    const res = workspaceId
+      ? await this.pool.query<{
+          id: string;
+          manifest_json: unknown;
+          validation_json: unknown;
+          created_at: string;
+          updated_at: string;
+        }>(
+          "SELECT id, manifest_json, validation_json, created_at, updated_at FROM skills WHERE id = $1 AND workspace_id = $2",
+          [id, normalizeWorkspaceId(workspaceId)],
+        )
+      : await this.pool.query<{
+          id: string;
+          manifest_json: unknown;
+          validation_json: unknown;
+          created_at: string;
+          updated_at: string;
+        }>(
+          "SELECT id, manifest_json, validation_json, created_at, updated_at FROM skills WHERE id = $1",
+          [id],
+        );
     const row = res.rows[0];
     if (!row) return null;
     return {
@@ -316,8 +385,13 @@ export class PostgresSkillStore implements AsyncSkillStore {
 
   async upsertSkill(
     pkg: SkillPackage,
-    options: { changelog?: string; versionMapOverride?: Record<string, string> } = {},
+    options: {
+      changelog?: string;
+      versionMapOverride?: Record<string, string>;
+      workspaceId?: string;
+    } = {},
   ): Promise<SkillCatalogRecord> {
+    const workspaceId = normalizeWorkspaceId(options.workspaceId);
     const versionMap = options.versionMapOverride ?? {
       ...(await this.getVersionMap()),
       [pkg.id]: pkg.version,
@@ -334,9 +408,13 @@ export class PostgresSkillStore implements AsyncSkillStore {
     await executor.query("BEGIN");
     try {
       await executor.query(
+        `INSERT INTO workspaces (id, name, description, created_at) VALUES ($1, $2, '', $3) ON CONFLICT (id) DO NOTHING`,
+        [workspaceId, workspaceId === "default" ? "Default Workspace" : workspaceId, now],
+      );
+      await executor.query(
         `INSERT INTO skills
-         (id, name, latest_version, category, description, is_demo_fixture, risk_class, manifest_json, validation_json, created_at, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10, $11)
+         (id, workspace_id, name, latest_version, category, description, is_demo_fixture, risk_class, manifest_json, validation_json, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10::jsonb, $11, $12)
          ON CONFLICT (id) DO UPDATE SET
            name = EXCLUDED.name,
            latest_version = EXCLUDED.latest_version,
@@ -349,6 +427,7 @@ export class PostgresSkillStore implements AsyncSkillStore {
            updated_at = EXCLUDED.updated_at`,
         [
           pkg.id,
+          workspaceId,
           pkg.name,
           pkg.version,
           pkg.category,
@@ -455,13 +534,15 @@ export class PostgresSkillStore implements AsyncSkillStore {
     return res.rows.map((r) => parseJsonColumn<BenchmarkSuite>(r.suite_json));
   }
 
-  async saveEvaluationRun(report: EvaluationReport): Promise<void> {
+  async saveEvaluationRun(report: EvaluationReport, workspaceId?: string): Promise<void> {
+    const ws = normalizeWorkspaceId(workspaceId);
     await this.pool.query(
       `INSERT INTO evaluation_runs
-       (id, skill_id, skill_version, benchmark_id, benchmark_version, eval_config_version, adapter_id, sandbox_mode, pass_rate, correctness, reliability, safety, latency_ms, composite_score, report_json, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::jsonb, $16)`,
+       (id, workspace_id, skill_id, skill_version, benchmark_id, benchmark_version, eval_config_version, adapter_id, sandbox_mode, pass_rate, correctness, reliability, safety, latency_ms, composite_score, report_json, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::jsonb, $17)`,
       [
         report.id,
+        ws,
         report.skillId,
         report.skillVersion,
         report.benchmarkId,
@@ -481,53 +562,80 @@ export class PostgresSkillStore implements AsyncSkillStore {
     );
   }
 
-  async listEvaluations(skillId?: string): Promise<EvaluationReport[]> {
-    const res = skillId
-      ? await this.pool.query<{ report_json: unknown }>(
-          "SELECT report_json FROM evaluation_runs WHERE skill_id = $1 ORDER BY created_at DESC LIMIT 50",
-          [skillId],
-        )
-      : await this.pool.query<{ report_json: unknown }>(
-          "SELECT report_json FROM evaluation_runs ORDER BY created_at DESC LIMIT 100",
-        );
+  async getEvaluationById(id: string): Promise<EvaluationReport | null> {
+    const res = await this.pool.query<{ report_json: unknown }>(
+      "SELECT report_json FROM evaluation_runs WHERE id = $1",
+      [id],
+    );
+    const row = res.rows[0];
+    return row ? parseJsonColumn<EvaluationReport>(row.report_json) : null;
+  }
+
+  async listEvaluations(skillId?: string, workspaceId?: string): Promise<EvaluationReport[]> {
+    const hasWs = Boolean(workspaceId && workspaceId !== "all");
+    const res =
+      skillId && hasWs
+        ? await this.pool.query<{ report_json: unknown }>(
+            "SELECT report_json FROM evaluation_runs WHERE skill_id = $1 AND workspace_id = $2 ORDER BY created_at DESC LIMIT 50",
+            [skillId, normalizeWorkspaceId(workspaceId)],
+          )
+        : skillId
+          ? await this.pool.query<{ report_json: unknown }>(
+              "SELECT report_json FROM evaluation_runs WHERE skill_id = $1 ORDER BY created_at DESC LIMIT 50",
+              [skillId],
+            )
+          : hasWs
+            ? await this.pool.query<{ report_json: unknown }>(
+                "SELECT report_json FROM evaluation_runs WHERE workspace_id = $1 ORDER BY created_at DESC LIMIT 100",
+                [normalizeWorkspaceId(workspaceId)],
+              )
+            : await this.pool.query<{ report_json: unknown }>(
+                "SELECT report_json FROM evaluation_runs ORDER BY created_at DESC LIMIT 100",
+              );
     return res.rows.map((r) => parseJsonColumn<EvaluationReport>(r.report_json));
   }
 
-  async getEvaluationTrends(skillId?: string): Promise<EvaluationTrendPoint[]> {
-    const res = skillId
-      ? await this.pool.query<{
-          id: string;
-          skill_id: string;
-          skill_version: string;
-          benchmark_id: string;
-          composite_score: number;
-          pass_rate: number;
-          safety: number;
-          reliability: number;
-          latency_ms: number;
-          report_json: unknown;
-          created_at: string;
-        }>(
-          `SELECT id, skill_id, skill_version, benchmark_id, composite_score, pass_rate, safety, reliability, latency_ms, report_json, created_at
-           FROM evaluation_runs WHERE skill_id = $1 ORDER BY created_at ASC LIMIT 60`,
-          [skillId],
-        )
-      : await this.pool.query<{
-          id: string;
-          skill_id: string;
-          skill_version: string;
-          benchmark_id: string;
-          composite_score: number;
-          pass_rate: number;
-          safety: number;
-          reliability: number;
-          latency_ms: number;
-          report_json: unknown;
-          created_at: string;
-        }>(
-          `SELECT id, skill_id, skill_version, benchmark_id, composite_score, pass_rate, safety, reliability, latency_ms, report_json, created_at
-           FROM evaluation_runs ORDER BY created_at ASC LIMIT 100`,
-        );
+  async getEvaluationTrends(
+    skillId?: string,
+    workspaceId?: string,
+  ): Promise<EvaluationTrendPoint[]> {
+    const hasWs = Boolean(workspaceId && workspaceId !== "all");
+    type PgTrendRow = {
+      id: string;
+      skill_id: string;
+      skill_version: string;
+      benchmark_id: string;
+      composite_score: number;
+      pass_rate: number;
+      safety: number;
+      reliability: number;
+      latency_ms: number;
+      report_json: unknown;
+      created_at: string;
+    };
+    const res =
+      skillId && hasWs
+        ? await this.pool.query<PgTrendRow>(
+            `SELECT id, skill_id, skill_version, benchmark_id, composite_score, pass_rate, safety, reliability, latency_ms, report_json, created_at
+             FROM evaluation_runs WHERE skill_id = $1 AND workspace_id = $2 ORDER BY created_at ASC LIMIT 60`,
+            [skillId, normalizeWorkspaceId(workspaceId)],
+          )
+        : skillId
+          ? await this.pool.query<PgTrendRow>(
+              `SELECT id, skill_id, skill_version, benchmark_id, composite_score, pass_rate, safety, reliability, latency_ms, report_json, created_at
+               FROM evaluation_runs WHERE skill_id = $1 ORDER BY created_at ASC LIMIT 60`,
+              [skillId],
+            )
+          : hasWs
+            ? await this.pool.query<PgTrendRow>(
+                `SELECT id, skill_id, skill_version, benchmark_id, composite_score, pass_rate, safety, reliability, latency_ms, report_json, created_at
+                 FROM evaluation_runs WHERE workspace_id = $1 ORDER BY created_at ASC LIMIT 100`,
+                [normalizeWorkspaceId(workspaceId)],
+              )
+            : await this.pool.query<PgTrendRow>(
+                `SELECT id, skill_id, skill_version, benchmark_id, composite_score, pass_rate, safety, reliability, latency_ms, report_json, created_at
+                 FROM evaluation_runs ORDER BY created_at ASC LIMIT 100`,
+              );
 
     return res.rows.map((r) => {
       const parsed = parseJsonColumn<EvaluationReport>(r.report_json);
@@ -547,15 +655,20 @@ export class PostgresSkillStore implements AsyncSkillStore {
     });
   }
 
-  async saveImportRecord(report: RepoAnalysisReport): Promise<ImportHistoryEntry> {
+  async saveImportRecord(
+    report: RepoAnalysisReport,
+    workspaceId?: string,
+  ): Promise<ImportHistoryEntry> {
     const id = `imp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const createdAt = new Date().toISOString();
+    const ws = normalizeWorkspaceId(workspaceId);
     await this.pool.query(
       `INSERT INTO import_records
-       (id, source_type, source_label, repository_url, files_scanned, proposed_count, report_json, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)`,
+       (id, workspace_id, source_type, source_label, repository_url, files_scanned, proposed_count, report_json, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9)`,
       [
         id,
+        ws,
         report.sourceType,
         report.sourceLabel,
         report.repositoryUrl ?? null,
@@ -577,8 +690,9 @@ export class PostgresSkillStore implements AsyncSkillStore {
     };
   }
 
-  async listImportRecords(limit: number = 20): Promise<ImportHistoryEntry[]> {
-    const res = await this.pool.query<{
+  async listImportRecords(limit: number = 20, workspaceId?: string): Promise<ImportHistoryEntry[]> {
+    const hasWs = Boolean(workspaceId && workspaceId !== "all");
+    type PgImportRow = {
       id: string;
       source_type: RepoAnalysisReport["sourceType"];
       source_label: string;
@@ -587,7 +701,16 @@ export class PostgresSkillStore implements AsyncSkillStore {
       proposed_count: number;
       report_json: unknown;
       created_at: string;
-    }>("SELECT * FROM import_records ORDER BY created_at DESC LIMIT $1", [limit]);
+    };
+    const res = hasWs
+      ? await this.pool.query<PgImportRow>(
+          "SELECT * FROM import_records WHERE workspace_id = $1 ORDER BY created_at DESC LIMIT $2",
+          [normalizeWorkspaceId(workspaceId), limit],
+        )
+      : await this.pool.query<PgImportRow>(
+          "SELECT * FROM import_records ORDER BY created_at DESC LIMIT $1",
+          [limit],
+        );
 
     return res.rows.map((r) => ({
       id: r.id,
@@ -601,10 +724,16 @@ export class PostgresSkillStore implements AsyncSkillStore {
     }));
   }
 
-  async getDependencyGraph(): Promise<DependencyGraphReport> {
-    const res = await this.pool.query<{ manifest_json: unknown }>(
-      "SELECT manifest_json FROM skills ORDER BY id ASC",
-    );
+  async getDependencyGraph(workspaceId?: string): Promise<DependencyGraphReport> {
+    const res =
+      workspaceId && workspaceId !== "all"
+        ? await this.pool.query<{ manifest_json: unknown }>(
+            "SELECT manifest_json FROM skills WHERE workspace_id = $1 ORDER BY id ASC",
+            [normalizeWorkspaceId(workspaceId)],
+          )
+        : await this.pool.query<{ manifest_json: unknown }>(
+            "SELECT manifest_json FROM skills ORDER BY id ASC",
+          );
     const skills = res.rows.map((r) => parseJsonColumn<SkillPackage>(r.manifest_json));
     return buildDependencyGraph(skills);
   }
@@ -619,19 +748,22 @@ export function wrapSyncStoreAsAsync(syncStore: SkillStore): AsyncSkillStore {
     driver: "sqlite",
     init: async () => {},
     seedIfEmpty: async () => syncStore.seedIfEmpty(),
+    listWorkspaces: async () => syncStore.listWorkspaces(),
+    createWorkspace: async (id, name, desc) => syncStore.createWorkspace(id, name, desc),
     listSkills: async (f) => syncStore.listSkills(f),
-    getSkill: async (id) => syncStore.getSkill(id),
+    getSkill: async (id, ws) => syncStore.getSkill(id, ws),
     upsertSkill: async (pkg, opts) => syncStore.upsertSkill(pkg, opts),
     deleteSkill: async (id) => syncStore.deleteSkill(id),
     listVersions: async (id) => syncStore.listVersions(id),
     getVersion: async (id, v) => syncStore.getVersion(id, v),
     listBenchmarkSuites: async () => syncStore.listBenchmarkSuites(),
-    saveEvaluationRun: async (r) => syncStore.saveEvaluationRun(r),
-    listEvaluations: async (id) => syncStore.listEvaluations(id),
-    getEvaluationTrends: async (id) => syncStore.getEvaluationTrends(id),
-    saveImportRecord: async (r) => syncStore.saveImportRecord(r),
-    listImportRecords: async (l) => syncStore.listImportRecords(l),
-    getDependencyGraph: async () => syncStore.getDependencyGraph(),
+    saveEvaluationRun: async (r, ws) => syncStore.saveEvaluationRun(r, ws),
+    listEvaluations: async (id, ws) => syncStore.listEvaluations(id, ws),
+    getEvaluationById: async (id) => syncStore.getEvaluationById(id),
+    getEvaluationTrends: async (id, ws) => syncStore.getEvaluationTrends(id, ws),
+    saveImportRecord: async (r, ws) => syncStore.saveImportRecord(r, ws),
+    listImportRecords: async (l, ws) => syncStore.listImportRecords(l, ws),
+    getDependencyGraph: async (ws) => syncStore.getDependencyGraph(ws),
     close: async () => syncStore.close(),
   };
 }

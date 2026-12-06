@@ -320,6 +320,140 @@ export interface EvaluationReport {
     summary: string;
     limitations: string[];
   };
+  usage?: EvaluationUsageSummary;
+}
+
+export interface EvaluationUsageSummary {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  estimatedCostUsd: number;
+  costMethod: "zero-local" | "api-reported" | "deterministic-char-estimate";
+}
+
+export interface EvaluationRegressionReport {
+  baselineId: string;
+  currentId: string;
+  skillId: string;
+  baselineVersion: string;
+  currentVersion: string;
+  compositeDelta: number;
+  correctnessDelta: number;
+  safetyDelta: number;
+  reliabilityDelta: number;
+  passRateDelta: number;
+  latencyDeltaMs: number;
+  regressedDimensions: string[];
+  caseRegressions: Array<{ caseId: string; name: string; details: string }>;
+  caseFixes: Array<{ caseId: string; name: string; details: string }>;
+  regressionDetected: boolean;
+  summary: string;
+}
+
+export type PolicyProfileId = "strict-enterprise" | "standard-team" | "permissive-oss";
+
+export interface SkillPolicyProfile {
+  id: PolicyProfileId;
+  name: string;
+  description: string;
+  maxRiskClass: RiskClass;
+  forbidUnrestrictedNetwork: boolean;
+  forbidUnrestrictedSubprocess: boolean;
+  minCompositeScore: number;
+  requireSecurityTests: boolean;
+  requireSignatureOnRelease: boolean;
+  forbidDependencyCycles: boolean;
+  allowedLicenses: string[];
+}
+
+export interface PolicyFinding {
+  ruleId: string;
+  severity: "error" | "warning";
+  message: string;
+  remediation: string;
+}
+
+export interface PolicyEvaluationResult {
+  skillId: string;
+  skillVersion: string;
+  profileId: PolicyProfileId;
+  profileName: string;
+  passed: boolean;
+  score: number;
+  checkedAt: string;
+  findings: PolicyFinding[];
+}
+
+export interface InTotoStatement {
+  _type: "https://in-toto.io/Statement/v1";
+  subject: Array<{
+    name: string;
+    digest: { sha256: string };
+  }>;
+  predicateType: "https://skillforge.dev/attestations/skill-release/v1";
+  predicate: {
+    bundleId: string;
+    workspaceId: string;
+    builderId: string;
+    evalConfigVersion: string;
+    lockfileHealthy: boolean;
+    maxEffectiveRisk: RiskClass;
+    resolvedSkillCount: number;
+    generatedAt: string;
+  };
+}
+
+export interface WorkspaceReleaseBundle {
+  bundleFormat: "skillforge-bundle/v1";
+  bundleId: string;
+  workspaceId: string;
+  createdAt: string;
+  lockfile: SkillLockfile;
+  skills: SkillPackage[];
+  manifestDigests: Record<string, string>;
+  provenance: InTotoStatement;
+  bundleDigestSha256: string;
+  signature?: PackageSignature;
+}
+
+export interface BundleVerifyResult {
+  valid: boolean;
+  bundleId: string;
+  rootSkillId: string;
+  digestMatches: boolean;
+  lockfileHealthy: boolean;
+  signaturePresent: boolean;
+  signatureVerified: boolean;
+  signerFingerprint?: string;
+  errors: string[];
+}
+
+export interface WorkspaceSbom {
+  sbomFormat: "skillforge-sbom/v1";
+  workspaceId: string;
+  generatedAt: string;
+  totalSkills: number;
+  healthyDag: boolean;
+  riskSummary: Record<RiskClass, number>;
+  licenses: Record<string, number>;
+  externalTools: string[];
+  components: Array<{
+    id: string;
+    version: string;
+    category: SkillCategory;
+    license: string;
+    riskClass: RiskClass;
+    tools: string[];
+    dependencies: string[];
+  }>;
+}
+
+export interface WorkspaceRecord {
+  id: string;
+  name: string;
+  description: string;
+  createdAt: string;
+  skillCount?: number;
 }
 
 export type ExportTarget = "skillforge" | "skill-md" | "agents-md" | "cursor" | "mcp";

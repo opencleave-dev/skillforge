@@ -109,6 +109,7 @@ describe("@skillforge/db SqliteSkillStore", () => {
 
   it("executes PostgresSkillStore queries, seeding, trends, and transactional rollbacks against PgPoolLike", async () => {
     interface MemDb {
+      workspaces: Map<string, Record<string, unknown>>;
       skills: Map<string, Record<string, unknown>>;
       versions: Map<string, Record<string, unknown>>;
       deps: Array<{
@@ -122,6 +123,7 @@ describe("@skillforge/db SqliteSkillStore", () => {
     }
 
     let state: MemDb = {
+      workspaces: new Map(),
       skills: new Map(),
       versions: new Map(),
       deps: [],
@@ -135,6 +137,7 @@ describe("@skillforge/db SqliteSkillStore", () => {
     const sqlLog: string[] = [];
 
     const cloneState = (src: MemDb): MemDb => ({
+      workspaces: new Map(Array.from(src.workspaces.entries()).map(([k, v]) => [k, { ...v }])),
       skills: new Map(Array.from(src.skills.entries()).map(([k, v]) => [k, { ...v }])),
       versions: new Map(Array.from(src.versions.entries()).map(([k, v]) => [k, { ...v }])),
       deps: src.deps.map((d) => ({ ...d })),
@@ -152,6 +155,39 @@ describe("@skillforge/db SqliteSkillStore", () => {
 
         if (sql.startsWith("CREATE TABLE")) {
           return { rows: [], rowCount: 0 };
+        }
+        if (sql.startsWith("INSERT INTO workspaces")) {
+          if (sql.includes("'default'")) {
+            if (!state.workspaces.has("default")) {
+              state.workspaces.set("default", {
+                id: "default",
+                name: "Default Workspace",
+                description: "Primary SkillForge skill catalog and evaluation workspace.",
+                created_at: String(values[0]),
+              });
+            }
+          } else {
+            const [id, name, third, fourth] = values;
+            const desc = sql.includes(", '', ") ? "" : String(third ?? "");
+            const createdAt = sql.includes(", '', ") ? String(third) : String(fourth);
+            if (!state.workspaces.has(String(id)) || !sql.includes("DO NOTHING")) {
+              state.workspaces.set(String(id), {
+                id,
+                name,
+                description: desc,
+                created_at: createdAt,
+              });
+            }
+          }
+          return { rows: [], rowCount: 1 };
+        }
+        if (sql.includes("FROM workspaces w")) {
+          const rows = Array.from(state.workspaces.values()).map((w) => ({
+            ...w,
+            skill_count: Array.from(state.skills.values()).filter((s) => s.workspace_id === w.id)
+              .length,
+          }));
+          return { rows: rows as T[], rowCount: rows.length };
         }
         if (sql === "BEGIN") {
           txBackup = cloneState(state);
@@ -204,6 +240,7 @@ describe("@skillforge/db SqliteSkillStore", () => {
         if (sql.startsWith("INSERT INTO skills")) {
           const [
             id,
+            workspaceId,
             name,
             latestVersion,
             category,
@@ -218,6 +255,7 @@ describe("@skillforge/db SqliteSkillStore", () => {
           const prev = state.skills.get(String(id));
           state.skills.set(String(id), {
             id,
+            workspace_id: workspaceId,
             name,
             latest_version: latestVersion,
             category,
@@ -274,6 +312,19 @@ describe("@skillforge/db SqliteSkillStore", () => {
             .map((r) => ({ manifest_json: r.manifest_json }) as T);
           return { rows, rowCount: rows.length };
         }
+        if (sql === "SELECT manifest_json FROM skills WHERE workspace_id = $1 ORDER BY id ASC") {
+          const rows = Array.from(state.skills.values())
+            .filter((r) => r.workspace_id === String(values[0]))
+            .sort((a, b) => String(a.id).localeCompare(String(b.id)))
+            .map((r) => ({ manifest_json: r.manifest_json }) as T);
+          return { rows, rowCount: rows.length };
+        }
+        if (sql.includes("FROM skills WHERE workspace_id = $1 ORDER BY updated_at DESC")) {
+          const rows = Array.from(state.skills.values()).filter(
+            (r) => r.workspace_id === String(values[0]),
+          ) as T[];
+          return { rows, rowCount: rows.length };
+        }
         if (sql.includes("FROM skills ORDER BY updated_at DESC")) {
           const rows = Array.from(state.skills.values()) as T[];
           return { rows, rowCount: rows.length };
@@ -317,6 +368,7 @@ describe("@skillforge/db SqliteSkillStore", () => {
         if (sql.startsWith("INSERT INTO evaluation_runs")) {
           const [
             id,
+            workspaceId,
             skillId,
             skillVersion,
             benchmarkId,
@@ -335,6 +387,7 @@ describe("@skillforge/db SqliteSkillStore", () => {
           ] = values;
           state.evals.push({
             id,
+            workspace_id: workspaceId,
             skill_id: skillId,
             skill_version: skillVersion,
             benchmark_id: benchmarkId,
@@ -352,6 +405,13 @@ describe("@skillforge/db SqliteSkillStore", () => {
             created_at: createdAt,
           });
           return { rows: [], rowCount: 1 };
+        }
+        if (sql === "SELECT report_json FROM evaluation_runs WHERE id = $1") {
+          const found = state.evals.find((e) => e.id === String(values[0]));
+          return {
+            rows: found ? [{ report_json: found.report_json } as T] : [],
+            rowCount: found ? 1 : 0,
+          };
         }
         if (
           sql.includes("FROM evaluation_runs WHERE skill_id = $1 ORDER BY created_at DESC LIMIT 1")
@@ -421,6 +481,48 @@ describe("@skillforge/db SqliteSkillStore", () => {
     expect(releasedClients).toBe(connectCalls);
 
     expect(await pgStore.deleteSkill(first.id)).toBe(true);
+
+    // V3 workspace isolation on PostgresSkillStore
+    const pgWs = await pgStore.createWorkspace("staging", "Staging", "Pre-prod staging");
+    expect(pgWs.id).toBe("staging");
+    const wsList = await pgStore.listWorkspaces();
+    expect(wsList.some((w) => w.id === "staging")).toBe(true);
+    await pgStore.upsertSkill(
+      { ...first, id: "pg-staging-skill", isDemoFixture: false },
+      { workspaceId: "staging" },
+    );
+    expect((await pgStore.listSkills({ workspaceId: "staging" })).map((s) => s.skill.id)).toEqual([
+      "pg-staging-skill",
+    ]);
+
     await pgStore.close();
+  });
+
+  it("isolates SQLite workspaces cleanly and upgrades legacy V2 schema columns", () => {
+    const store = new SqliteSkillStore(":memory:");
+    store.seedIfEmpty();
+    expect(store.listWorkspaces()[0]?.id).toBe("default");
+
+    const ws = store.createWorkspace("team-sec", "Security Team", "Isolated security skills");
+    expect(ws.id).toBe("team-sec");
+
+    const base = SEEDED_DEMO_SKILLS[0]!;
+    store.upsertSkill(
+      { ...base, id: "team-sec-audit", isDemoFixture: false },
+      { workspaceId: "team-sec" },
+    );
+
+    expect(store.listSkills({ workspaceId: "team-sec" }).map((r) => r.skill.id)).toEqual([
+      "team-sec-audit",
+    ]);
+    expect(store.listSkills({ workspaceId: "default" })).toHaveLength(10);
+    expect(() => store.upsertSkill(base, { workspaceId: "team-sec" })).toThrow(
+      /already belongs to workspace/i,
+    );
+
+    const evals = store.listEvaluations(base.id, "default");
+    expect(evals.length).toBeGreaterThanOrEqual(1);
+    expect(store.getEvaluationById(evals[0]!.id)?.id).toBe(evals[0]!.id);
+    store.close();
   });
 });

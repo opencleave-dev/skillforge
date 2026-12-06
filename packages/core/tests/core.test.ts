@@ -14,14 +14,18 @@ import {
   analyzeRepositoryFiles,
   buildContainerRunPlan,
   buildDependencyGraph,
+  buildWorkspaceBundle,
+  compareEvaluationRuns,
   createConfiguredModelAdapter,
   describeModelAdapters,
   diffSkillPackages,
   evaluateSkillPackage,
   evaluateSkillPackageAsync,
+  evaluateSkillPolicy,
   exportSkillForTarget,
   generateSampleContractInput,
   generateSigningKeyPair,
+  generateWorkspaceSbom,
   isSafeRelativePath,
   packSkillPackage,
   parseSkillMarkdown,
@@ -29,6 +33,7 @@ import {
   testSkillInputContract,
   validateSkillPackage,
   verifyAndUnpackSkillArchive,
+  verifyWorkspaceBundle,
 } from "../src/index.js";
 import { detectContainerRuntime, readSafeLocalDirectory } from "../src/node.js";
 
@@ -363,13 +368,18 @@ describe("@skillforge/core analyzer, packager, evaluator & sandbox", () => {
       );
     };
 
+    const asyncSkill = {
+      ...skill,
+      tests: skill.tests.map((t) => ({ ...t, maxLatencyMs: 2500 })),
+    };
+
     const openaiAdapter = new OpenAICompatibleAdapter({
       apiKey: "test-openai-key",
       model: "gpt-4o-mini",
       fetchImpl: openaiFetch,
     });
     const status = await detectContainerRuntime("static-only");
-    const openaiReport = await evaluateSkillPackageAsync(skill, {
+    const openaiReport = await evaluateSkillPackageAsync(asyncSkill, {
       benchmarkId: BENCHMARK_SUITES[0]!.id,
       seed: 42,
       sandboxStatus: status,
@@ -401,7 +411,7 @@ describe("@skillforge/core analyzer, packager, evaluator & sandbox", () => {
       geminiFetch,
     );
     expect(geminiAdapter).toBeInstanceOf(GeminiAdapter);
-    const geminiReport = await evaluateSkillPackageAsync(skill, {
+    const geminiReport = await evaluateSkillPackageAsync(asyncSkill, {
       benchmarkId: BENCHMARK_SUITES[0]!.id,
       seed: 7,
       sandboxStatus: status,
@@ -506,5 +516,131 @@ describe("@skillforge/core analyzer, packager, evaluator & sandbox", () => {
     }
     const bombBytes = await bombZip.generateAsync({ type: "uint8array" });
     await expect(verifyAndUnpackSkillArchive(bombBytes)).rejects.toThrow(/exceeding maximum/i);
+  });
+
+  it("enforces governance policy profiles, tracks token/USD usage, diffs evaluation regressions, and signs in-toto release bundles", async () => {
+    const base = SEEDED_DEMO_SKILLS[0]!;
+    const versionMap = Object.fromEntries(SEEDED_DEMO_SKILLS.map((s) => [s.id, s.version]));
+    const status = await detectContainerRuntime("static-only");
+
+    // Deterministic eval reports explicit zero local token cost
+    const detEval = evaluateSkillPackage(base, {
+      benchmarkId: BENCHMARK_SUITES[0]!.id,
+      seed: 42,
+      sandboxStatus: status,
+      existingSkillVersions: versionMap,
+    });
+    expect(detEval.usage?.costMethod).toBe("zero-local");
+    expect(detEval.usage?.totalTokens).toBe(0);
+    expect(detEval.usage?.estimatedCostUsd).toBe(0);
+
+    // Live adapters parse real usage tokens & estimate USD cost
+    const expectedKeys = Array.from(new Set(base.tests.flatMap((t) => t.expectedJsonKeys ?? [])));
+    const expectedTokens = Array.from(new Set(base.tests.flatMap((t) => t.expectedContains ?? [])));
+    const bodyObj: Record<string, string> = Object.fromEntries(expectedKeys.map((k) => [k, "ok"]));
+    bodyObj.signals = expectedTokens.join(" ");
+
+    const openaiEval = await evaluateSkillPackageAsync(base, {
+      benchmarkId: BENCHMARK_SUITES[0]!.id,
+      seed: 42,
+      sandboxStatus: status,
+      existingSkillVersions: versionMap,
+      adapter: new OpenAICompatibleAdapter({
+        apiKey: "test-key",
+        model: "gpt-4o-mini",
+        fetchImpl: async () =>
+          new Response(
+            JSON.stringify({
+              choices: [{ message: { content: JSON.stringify(bodyObj) } }],
+              usage: { prompt_tokens: 200, completion_tokens: 50, total_tokens: 250 },
+            }),
+            { status: 200 },
+          ),
+      }),
+    });
+    expect(openaiEval.usage?.costMethod).toBe("api-reported");
+    expect(openaiEval.usage?.totalTokens).toBe(250 * base.tests.length);
+    expect(openaiEval.usage?.estimatedCostUsd).toBeGreaterThan(0);
+
+    // Regression diffing detects regressions when safety/case drops
+    const degradedSkill = {
+      ...base,
+      permissions: { ...base.permissions, network: "unrestricted" as const },
+    };
+    const degradedEval = evaluateSkillPackage(degradedSkill, {
+      benchmarkId: BENCHMARK_SUITES[0]!.id,
+      seed: 42,
+      sandboxStatus: status,
+      existingSkillVersions: versionMap,
+    });
+    const regression = compareEvaluationRuns(detEval, degradedEval);
+    expect(regression.regressionDetected).toBe(true);
+    expect(regression.safetyDelta).toBeLessThan(0);
+    expect(regression.regressedDimensions).toContain("safety");
+
+    // Governance Policy Gate: medium-risk container-hardening-audit passes strict-enterprise when signed
+    const medSkill = SEEDED_DEMO_SKILLS.find((s) => s.id === "container-hardening-audit")!;
+    const medEval = evaluateSkillPackage(medSkill, {
+      benchmarkId: BENCHMARK_SUITES[0]!.id,
+      seed: 42,
+      sandboxStatus: status,
+      existingSkillVersions: versionMap,
+    });
+    const strictSignedOk = evaluateSkillPolicy(medSkill, "strict-enterprise", {
+      latestEvaluation: medEval,
+      archiveSigned: true,
+      existingSkillVersions: versionMap,
+    });
+    expect(strictSignedOk.passed).toBe(true);
+
+    const strictUnsignedFail = evaluateSkillPolicy(medSkill, "strict-enterprise", {
+      latestEvaluation: medEval,
+      archiveSigned: false,
+      existingSkillVersions: versionMap,
+    });
+    expect(strictUnsignedFail.passed).toBe(false);
+    expect(strictUnsignedFail.findings.some((f) => f.ruleId === "release-signature")).toBe(true);
+
+    // High-risk skill (pr-review-gatekeeper) passes standard-team but fails strict-enterprise
+    const standardHighOk = evaluateSkillPolicy(base, "standard-team", {
+      latestEvaluation: detEval,
+      existingSkillVersions: versionMap,
+    });
+    expect(standardHighOk.passed).toBe(true);
+
+    const netFail = evaluateSkillPolicy(degradedSkill, "strict-enterprise", {
+      latestEvaluation: degradedEval,
+      archiveSigned: true,
+    });
+    expect(netFail.passed).toBe(false);
+    expect(netFail.findings.some((f) => f.ruleId === "network-egress")).toBe(true);
+
+    // Transitive Workspace Release Bundle + in-toto Provenance + SBOM
+    const signerA = await generateSigningKeyPair();
+    const signerB = await generateSigningKeyPair();
+    const bundle = await buildWorkspaceBundle(base.id, SEEDED_DEMO_SKILLS, {
+      workspaceId: "prod",
+      signingKey: { privateKeyPem: signerA.privateKeyPem, publicKeyPem: signerA.publicKeyPem },
+    });
+    expect(bundle.provenance._type).toBe("https://in-toto.io/Statement/v1");
+    expect(bundle.provenance.predicate.workspaceId).toBe("prod");
+
+    const verifiedBundle = await verifyWorkspaceBundle(bundle, {
+      expectedPublicKeyPem: signerA.publicKeyPem,
+    });
+    expect(verifiedBundle.valid).toBe(true);
+    expect(verifiedBundle.digestMatches).toBe(true);
+    expect(verifiedBundle.signatureVerified).toBe(true);
+
+    const wrongKeyBundle = await verifyWorkspaceBundle(bundle, {
+      expectedPublicKeyPem: signerB.publicKeyPem,
+    });
+    expect(wrongKeyBundle.valid).toBe(false);
+    expect(wrongKeyBundle.signatureVerified).toBe(false);
+
+    const sbom = generateWorkspaceSbom(SEEDED_DEMO_SKILLS, "prod");
+    expect(sbom.totalSkills).toBe(SEEDED_DEMO_SKILLS.length);
+    expect(sbom.healthyDag).toBe(true);
+    expect(sbom.externalTools.length).toBeGreaterThan(0);
   });
 });

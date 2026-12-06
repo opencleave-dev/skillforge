@@ -2,8 +2,16 @@ export const SQLITE_MIGRATIONS = `
 PRAGMA foreign_keys = ON;
 PRAGMA journal_mode = WAL;
 
+CREATE TABLE IF NOT EXISTS workspaces (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS skills (
   id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL DEFAULT 'default',
   name TEXT NOT NULL,
   latest_version TEXT NOT NULL,
   category TEXT NOT NULL,
@@ -49,6 +57,7 @@ CREATE TABLE IF NOT EXISTS benchmark_suites (
 
 CREATE TABLE IF NOT EXISTS evaluation_runs (
   id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL DEFAULT 'default',
   skill_id TEXT NOT NULL,
   skill_version TEXT NOT NULL,
   benchmark_id TEXT NOT NULL,
@@ -69,6 +78,7 @@ CREATE TABLE IF NOT EXISTS evaluation_runs (
 
 CREATE TABLE IF NOT EXISTS import_records (
   id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL DEFAULT 'default',
   source_type TEXT NOT NULL,
   source_label TEXT NOT NULL,
   repository_url TEXT,
@@ -79,5 +89,6 @@ CREATE TABLE IF NOT EXISTS import_records (
 );
 
 CREATE INDEX IF NOT EXISTS idx_skills_category ON skills(category);
+CREATE INDEX IF NOT EXISTS idx_skills_workspace ON skills(workspace_id);
 CREATE INDEX IF NOT EXISTS idx_evals_skill_created ON evaluation_runs(skill_id, created_at DESC);
 `;

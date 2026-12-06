@@ -1,6 +1,7 @@
 import semver from "semver";
 import { createAjvInstance } from "../schema/ajv-helper.js";
 import { buildDependencyGraph } from "../graph/dependency-graph.js";
+import { sha256Text } from "./signing.js";
 import type {
   ContractTestResult,
   RiskClass,
@@ -15,16 +16,6 @@ const RISK_RANK: Record<RiskClass, number> = {
   high: 2,
   critical: 3,
 };
-
-async function sha256Text(text: string): Promise<string> {
-  const bytes = new TextEncoder().encode(text);
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  const digest = await globalThis.crypto.subtle.digest("SHA-256", copy.buffer);
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-}
 
 /**
  * Resolves the full transitive dependency closure for a root skill into a deterministic

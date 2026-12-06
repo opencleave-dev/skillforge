@@ -8,19 +8,18 @@ import type {
   ValidationResult,
 } from "../types.js";
 import { isSafeRelativePath, validateSkillPackage } from "../schema/validator.js";
-import { signChecksumsPayload, verifyChecksumsSignature } from "./signing.js";
+import {
+  sha256Bytes,
+  sha256Text,
+  signChecksumsPayload,
+  verifyChecksumsSignature,
+} from "./signing.js";
 
 export const MAX_ARCHIVE_ENTRIES = 200;
 export const MAX_ARCHIVE_UNCOMPRESSED_BYTES = 16 * 1024 * 1024;
 
 async function sha256Hex(content: string | Uint8Array): Promise<string> {
-  const data = typeof content === "string" ? new TextEncoder().encode(content) : content;
-  const copy = new Uint8Array(data.byteLength);
-  copy.set(data);
-  const digest = await globalThis.crypto.subtle.digest("SHA-256", copy);
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
+  return typeof content === "string" ? sha256Text(content) : sha256Bytes(content);
 }
 
 export function renderSkillMarkdown(pkg: SkillPackage): string {

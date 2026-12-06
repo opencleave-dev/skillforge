@@ -19,6 +19,7 @@ import {
   type SkillPackage,
   type SkillVersionRecord,
   type ValidationResult,
+  type WorkspaceRecord,
 } from "@skillforge/core";
 import { SQLITE_MIGRATIONS } from "./schema.js";
 
@@ -28,6 +29,78 @@ export interface SkillListFilter {
   risk?: RiskClass | "all";
   runtime?: string;
   sort?: "composite" | "safety" | "reliability" | "updated" | "name";
+  workspaceId?: string;
+}
+
+export function normalizeWorkspaceId(workspaceId?: string): string {
+  const clean = workspaceId?.trim().toLowerCase() || "default";
+  if (!/^[a-z0-9][a-z0-9-]{0,38}[a-z0-9]?$/.test(clean)) {
+    throw new Error(
+      `Invalid workspace ID '${workspaceId}'. Use lowercase letters, digits, and hyphens.`,
+    );
+  }
+  return clean;
+}
+
+export function filterAndSortCatalogRecords(
+  input: SkillCatalogRecord[],
+  filter: SkillListFilter = {},
+): SkillCatalogRecord[] {
+  let records = [...input];
+
+  if (filter.search && filter.search.trim().length > 0) {
+    const q = filter.search.trim().toLowerCase();
+    records = records.filter((r) => {
+      const s = r.skill;
+      return (
+        s.id.toLowerCase().includes(q) ||
+        s.name.toLowerCase().includes(q) ||
+        s.description.toLowerCase().includes(q) ||
+        (s.keywords ?? []).some((k) => k.toLowerCase().includes(q))
+      );
+    });
+  }
+
+  if (filter.category && filter.category !== "all") {
+    records = records.filter((r) => r.skill.category === filter.category);
+  }
+
+  if (filter.risk && filter.risk !== "all") {
+    records = records.filter((r) => r.skill.permissions.riskClass === filter.risk);
+  }
+
+  if (filter.runtime && filter.runtime !== "all") {
+    records = records.filter((r) =>
+      r.skill.compatibility.runtimes.includes(
+        filter.runtime as SkillPackage["compatibility"]["runtimes"][number],
+      ),
+    );
+  }
+
+  const sortMode = filter.sort ?? "composite";
+  records.sort((a, b) => {
+    if (sortMode === "name") {
+      return a.skill.name.localeCompare(b.skill.name);
+    }
+    if (sortMode === "updated") {
+      return b.updatedAt.localeCompare(a.updatedAt);
+    }
+    if (sortMode === "safety") {
+      return (b.latestEvaluation?.metrics.safety ?? 0) - (a.latestEvaluation?.metrics.safety ?? 0);
+    }
+    if (sortMode === "reliability") {
+      return (
+        (b.latestEvaluation?.metrics.reliability ?? 0) -
+        (a.latestEvaluation?.metrics.reliability ?? 0)
+      );
+    }
+    return (
+      (b.latestEvaluation?.metrics.compositeScore ?? 0) -
+      (a.latestEvaluation?.metrics.compositeScore ?? 0)
+    );
+  });
+
+  return records;
 }
 
 export interface ImportHistoryEntry {
@@ -43,19 +116,25 @@ export interface ImportHistoryEntry {
 
 export interface SkillStore {
   seedIfEmpty(): void;
+  listWorkspaces(): WorkspaceRecord[];
+  createWorkspace(id: string, name: string, description?: string): WorkspaceRecord;
   listSkills(filter?: SkillListFilter): SkillCatalogRecord[];
-  getSkill(id: string): SkillCatalogRecord | null;
-  upsertSkill(pkg: SkillPackage, options?: { changelog?: string }): SkillCatalogRecord;
+  getSkill(id: string, workspaceId?: string): SkillCatalogRecord | null;
+  upsertSkill(
+    pkg: SkillPackage,
+    options?: { changelog?: string; workspaceId?: string },
+  ): SkillCatalogRecord;
   deleteSkill(id: string): boolean;
   listVersions(skillId: string): SkillVersionRecord[];
   getVersion(skillId: string, version: string): SkillVersionRecord | null;
   listBenchmarkSuites(): BenchmarkSuite[];
-  saveEvaluationRun(report: EvaluationReport): void;
-  listEvaluations(skillId?: string): EvaluationReport[];
-  getEvaluationTrends(skillId?: string): EvaluationTrendPoint[];
-  saveImportRecord(report: RepoAnalysisReport): ImportHistoryEntry;
-  listImportRecords(limit?: number): ImportHistoryEntry[];
-  getDependencyGraph(): DependencyGraphReport;
+  saveEvaluationRun(report: EvaluationReport, workspaceId?: string): void;
+  listEvaluations(skillId?: string, workspaceId?: string): EvaluationReport[];
+  getEvaluationById(id: string): EvaluationReport | null;
+  getEvaluationTrends(skillId?: string, workspaceId?: string): EvaluationTrendPoint[];
+  saveImportRecord(report: RepoAnalysisReport, workspaceId?: string): ImportHistoryEntry;
+  listImportRecords(limit?: number, workspaceId?: string): ImportHistoryEntry[];
+  getDependencyGraph(workspaceId?: string): DependencyGraphReport;
   close(): void;
 }
 
@@ -68,6 +147,66 @@ export class SqliteSkillStore implements SkillStore {
     }
     this.db = new DatabaseSync(dbPath);
     this.db.exec(SQLITE_MIGRATIONS);
+    this.ensureV3Columns();
+    this.ensureDefaultWorkspace();
+  }
+
+  private ensureV3Columns(): void {
+    const tables = ["skills", "evaluation_runs", "import_records"];
+    for (const tbl of tables) {
+      const cols = this.db.prepare(`PRAGMA table_info(${tbl})`).all() as Array<{ name: string }>;
+      if (!cols.some((c) => c.name === "workspace_id")) {
+        this.db.exec(`ALTER TABLE ${tbl} ADD COLUMN workspace_id TEXT NOT NULL DEFAULT 'default'`);
+      }
+    }
+  }
+
+  private ensureDefaultWorkspace(): void {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO workspaces (id, name, description, created_at)
+         VALUES ('default', 'Default Workspace', 'Primary SkillForge skill catalog and evaluation workspace.', ?)`,
+      )
+      .run(now);
+  }
+
+  listWorkspaces(): WorkspaceRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT w.id, w.name, w.description, w.created_at, COUNT(s.id) AS skill_count
+         FROM workspaces w
+         LEFT JOIN skills s ON s.workspace_id = w.id
+         GROUP BY w.id
+         ORDER BY CASE WHEN w.id = 'default' THEN 0 ELSE 1 END, w.created_at ASC`,
+      )
+      .all() as Array<{
+      id: string;
+      name: string;
+      description: string;
+      created_at: string;
+      skill_count: number;
+    }>;
+    return rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      description: r.description,
+      createdAt: r.created_at,
+      skillCount: r.skill_count,
+    }));
+  }
+
+  createWorkspace(id: string, name: string, description: string = ""): WorkspaceRecord {
+    const cleanId = normalizeWorkspaceId(id);
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO workspaces (id, name, description, created_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET name = excluded.name, description = excluded.description`,
+      )
+      .run(cleanId, name.trim() || cleanId, description.trim(), now);
+    return this.listWorkspaces().find((w) => w.id === cleanId)!;
   }
 
   seedIfEmpty(): void {
@@ -146,15 +285,26 @@ export class SqliteSkillStore implements SkillStore {
   }
 
   listSkills(filter: SkillListFilter = {}): SkillCatalogRecord[] {
-    const rows = this.db.prepare("SELECT * FROM skills ORDER BY updated_at DESC").all() as Array<{
-      id: string;
-      manifest_json: string;
-      validation_json: string;
-      created_at: string;
-      updated_at: string;
-    }>;
+    const rows =
+      filter.workspaceId && filter.workspaceId !== "all"
+        ? (this.db
+            .prepare("SELECT * FROM skills WHERE workspace_id = ? ORDER BY updated_at DESC")
+            .all(normalizeWorkspaceId(filter.workspaceId)) as Array<{
+            id: string;
+            manifest_json: string;
+            validation_json: string;
+            created_at: string;
+            updated_at: string;
+          }>)
+        : (this.db.prepare("SELECT * FROM skills ORDER BY updated_at DESC").all() as Array<{
+            id: string;
+            manifest_json: string;
+            validation_json: string;
+            created_at: string;
+            updated_at: string;
+          }>);
 
-    let records: SkillCatalogRecord[] = rows.map((row) => ({
+    const records: SkillCatalogRecord[] = rows.map((row) => ({
       skill: JSON.parse(row.manifest_json) as SkillPackage,
       validation: JSON.parse(row.validation_json) as ValidationResult,
       latestEvaluation: this.getLatestEvaluation(row.id),
@@ -163,73 +313,31 @@ export class SqliteSkillStore implements SkillStore {
       updatedAt: row.updated_at,
     }));
 
-    if (filter.search && filter.search.trim().length > 0) {
-      const q = filter.search.trim().toLowerCase();
-      records = records.filter((r) => {
-        const s = r.skill;
-        return (
-          s.id.toLowerCase().includes(q) ||
-          s.name.toLowerCase().includes(q) ||
-          s.description.toLowerCase().includes(q) ||
-          (s.keywords ?? []).some((k) => k.toLowerCase().includes(q))
-        );
-      });
-    }
-
-    if (filter.category && filter.category !== "all") {
-      records = records.filter((r) => r.skill.category === filter.category);
-    }
-
-    if (filter.risk && filter.risk !== "all") {
-      records = records.filter((r) => r.skill.permissions.riskClass === filter.risk);
-    }
-
-    if (filter.runtime && filter.runtime !== "all") {
-      records = records.filter((r) =>
-        r.skill.compatibility.runtimes.includes(
-          filter.runtime as SkillPackage["compatibility"]["runtimes"][number],
-        ),
-      );
-    }
-
-    const sortMode = filter.sort ?? "composite";
-    records.sort((a, b) => {
-      if (sortMode === "name") {
-        return a.skill.name.localeCompare(b.skill.name);
-      }
-      if (sortMode === "updated") {
-        return b.updatedAt.localeCompare(a.updatedAt);
-      }
-      if (sortMode === "safety") {
-        return (
-          (b.latestEvaluation?.metrics.safety ?? 0) - (a.latestEvaluation?.metrics.safety ?? 0)
-        );
-      }
-      if (sortMode === "reliability") {
-        return (
-          (b.latestEvaluation?.metrics.reliability ?? 0) -
-          (a.latestEvaluation?.metrics.reliability ?? 0)
-        );
-      }
-      return (
-        (b.latestEvaluation?.metrics.compositeScore ?? 0) -
-        (a.latestEvaluation?.metrics.compositeScore ?? 0)
-      );
-    });
-
-    return records;
+    return filterAndSortCatalogRecords(records, filter);
   }
 
-  getSkill(id: string): SkillCatalogRecord | null {
-    const row = this.db.prepare("SELECT * FROM skills WHERE id = ?").get(id) as
-      | {
-          id: string;
-          manifest_json: string;
-          validation_json: string;
-          created_at: string;
-          updated_at: string;
-        }
-      | undefined;
+  getSkill(id: string, workspaceId?: string): SkillCatalogRecord | null {
+    const row = workspaceId
+      ? (this.db
+          .prepare("SELECT * FROM skills WHERE id = ? AND workspace_id = ?")
+          .get(id, normalizeWorkspaceId(workspaceId)) as
+          | {
+              id: string;
+              manifest_json: string;
+              validation_json: string;
+              created_at: string;
+              updated_at: string;
+            }
+          | undefined)
+      : (this.db.prepare("SELECT * FROM skills WHERE id = ?").get(id) as
+          | {
+              id: string;
+              manifest_json: string;
+              validation_json: string;
+              created_at: string;
+              updated_at: string;
+            }
+          | undefined);
 
     if (!row) return null;
     return {
@@ -244,8 +352,28 @@ export class SqliteSkillStore implements SkillStore {
 
   upsertSkill(
     pkg: SkillPackage,
-    options: { changelog?: string; versionMapOverride?: Record<string, string> } = {},
+    options: {
+      changelog?: string;
+      versionMapOverride?: Record<string, string>;
+      workspaceId?: string;
+    } = {},
   ): SkillCatalogRecord {
+    const workspaceId = normalizeWorkspaceId(options.workspaceId);
+    const existingWs = this.db
+      .prepare("SELECT workspace_id, created_at FROM skills WHERE id = ?")
+      .get(pkg.id) as { workspace_id?: string; created_at: string } | undefined;
+
+    if (
+      existingWs &&
+      options.workspaceId &&
+      existingWs.workspace_id &&
+      existingWs.workspace_id !== workspaceId
+    ) {
+      throw new Error(
+        `Skill '${pkg.id}' already belongs to workspace '${existingWs.workspace_id}'. Use a distinct skill ID in workspace '${workspaceId}'.`,
+      );
+    }
+
     const versionMap = options.versionMapOverride ?? {
       ...this.getVersionMap(),
       [pkg.id]: pkg.version,
@@ -256,9 +384,13 @@ export class SqliteSkillStore implements SkillStore {
     });
 
     const now = new Date().toISOString();
-    const existing = this.db.prepare("SELECT created_at FROM skills WHERE id = ?").get(pkg.id) as
-      { created_at: string } | undefined;
-    const createdAt = existing?.created_at ?? now;
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO workspaces (id, name, description, created_at) VALUES (?, ?, ?, ?)`,
+      )
+      .run(workspaceId, workspaceId === "default" ? "Default Workspace" : workspaceId, "", now);
+
+    const createdAt = existingWs?.created_at ?? now;
 
     this.db.exec("BEGIN");
     try {
@@ -266,8 +398,8 @@ export class SqliteSkillStore implements SkillStore {
         .prepare(
           `
           INSERT INTO skills
-          (id, name, latest_version, category, description, is_demo_fixture, risk_class, manifest_json, validation_json, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          (id, workspace_id, name, latest_version, category, description, is_demo_fixture, risk_class, manifest_json, validation_json, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(id) DO UPDATE SET
             name = excluded.name,
             latest_version = excluded.latest_version,
@@ -282,6 +414,7 @@ export class SqliteSkillStore implements SkillStore {
         )
         .run(
           pkg.id,
+          workspaceId,
           pkg.name,
           pkg.version,
           pkg.category,
@@ -398,17 +531,19 @@ export class SqliteSkillStore implements SkillStore {
     return rows.map((r) => JSON.parse(r.suite_json) as BenchmarkSuite);
   }
 
-  saveEvaluationRun(report: EvaluationReport): void {
+  saveEvaluationRun(report: EvaluationReport, workspaceId?: string): void {
+    const ws = normalizeWorkspaceId(workspaceId);
     this.db
       .prepare(
         `
         INSERT INTO evaluation_runs
-        (id, skill_id, skill_version, benchmark_id, benchmark_version, eval_config_version, adapter_id, sandbox_mode, pass_rate, correctness, reliability, safety, latency_ms, composite_score, report_json, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (id, workspace_id, skill_id, skill_version, benchmark_id, benchmark_version, eval_config_version, adapter_id, sandbox_mode, pass_rate, correctness, reliability, safety, latency_ms, composite_score, report_json, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `,
       )
       .run(
         report.id,
+        ws,
         report.skillId,
         report.skillVersion,
         report.benchmarkId,
@@ -427,58 +562,85 @@ export class SqliteSkillStore implements SkillStore {
       );
   }
 
-  listEvaluations(skillId?: string): EvaluationReport[] {
-    const rows = skillId
-      ? (this.db
-          .prepare(
-            "SELECT report_json FROM evaluation_runs WHERE skill_id = ? ORDER BY created_at DESC LIMIT 50",
-          )
-          .all(skillId) as Array<{ report_json: string }>)
-      : (this.db
-          .prepare("SELECT report_json FROM evaluation_runs ORDER BY created_at DESC LIMIT 100")
-          .all() as Array<{ report_json: string }>);
+  getEvaluationById(id: string): EvaluationReport | null {
+    const row = this.db.prepare("SELECT report_json FROM evaluation_runs WHERE id = ?").get(id) as
+      { report_json: string } | undefined;
+    return row ? (JSON.parse(row.report_json) as EvaluationReport) : null;
+  }
+
+  listEvaluations(skillId?: string, workspaceId?: string): EvaluationReport[] {
+    const hasWs = Boolean(workspaceId && workspaceId !== "all");
+    let rows: Array<{ report_json: string }>;
+    if (skillId && hasWs) {
+      rows = this.db
+        .prepare(
+          "SELECT report_json FROM evaluation_runs WHERE skill_id = ? AND workspace_id = ? ORDER BY created_at DESC LIMIT 50",
+        )
+        .all(skillId, normalizeWorkspaceId(workspaceId)) as Array<{ report_json: string }>;
+    } else if (skillId) {
+      rows = this.db
+        .prepare(
+          "SELECT report_json FROM evaluation_runs WHERE skill_id = ? ORDER BY created_at DESC LIMIT 50",
+        )
+        .all(skillId) as Array<{ report_json: string }>;
+    } else if (hasWs) {
+      rows = this.db
+        .prepare(
+          "SELECT report_json FROM evaluation_runs WHERE workspace_id = ? ORDER BY created_at DESC LIMIT 100",
+        )
+        .all(normalizeWorkspaceId(workspaceId)) as Array<{ report_json: string }>;
+    } else {
+      rows = this.db
+        .prepare("SELECT report_json FROM evaluation_runs ORDER BY created_at DESC LIMIT 100")
+        .all() as Array<{ report_json: string }>;
+    }
 
     return rows.map((r) => JSON.parse(r.report_json) as EvaluationReport);
   }
 
-  getEvaluationTrends(skillId?: string): EvaluationTrendPoint[] {
-    const rows = skillId
-      ? (this.db
-          .prepare(
-            `SELECT id, skill_id, skill_version, benchmark_id, composite_score, pass_rate, safety, reliability, latency_ms, report_json, created_at
-             FROM evaluation_runs WHERE skill_id = ? ORDER BY created_at ASC LIMIT 60`,
-          )
-          .all(skillId) as Array<{
-          id: string;
-          skill_id: string;
-          skill_version: string;
-          benchmark_id: string;
-          composite_score: number;
-          pass_rate: number;
-          safety: number;
-          reliability: number;
-          latency_ms: number;
-          report_json: string;
-          created_at: string;
-        }>)
-      : (this.db
-          .prepare(
-            `SELECT id, skill_id, skill_version, benchmark_id, composite_score, pass_rate, safety, reliability, latency_ms, report_json, created_at
-             FROM evaluation_runs ORDER BY created_at ASC LIMIT 100`,
-          )
-          .all() as Array<{
-          id: string;
-          skill_id: string;
-          skill_version: string;
-          benchmark_id: string;
-          composite_score: number;
-          pass_rate: number;
-          safety: number;
-          reliability: number;
-          latency_ms: number;
-          report_json: string;
-          created_at: string;
-        }>);
+  getEvaluationTrends(skillId?: string, workspaceId?: string): EvaluationTrendPoint[] {
+    const hasWs = Boolean(workspaceId && workspaceId !== "all");
+    type TrendRow = {
+      id: string;
+      skill_id: string;
+      skill_version: string;
+      benchmark_id: string;
+      composite_score: number;
+      pass_rate: number;
+      safety: number;
+      reliability: number;
+      latency_ms: number;
+      report_json: string;
+      created_at: string;
+    };
+    const rows =
+      skillId && hasWs
+        ? (this.db
+            .prepare(
+              `SELECT id, skill_id, skill_version, benchmark_id, composite_score, pass_rate, safety, reliability, latency_ms, report_json, created_at
+               FROM evaluation_runs WHERE skill_id = ? AND workspace_id = ? ORDER BY created_at ASC LIMIT 60`,
+            )
+            .all(skillId, normalizeWorkspaceId(workspaceId)) as TrendRow[])
+        : skillId
+          ? (this.db
+              .prepare(
+                `SELECT id, skill_id, skill_version, benchmark_id, composite_score, pass_rate, safety, reliability, latency_ms, report_json, created_at
+                 FROM evaluation_runs WHERE skill_id = ? ORDER BY created_at ASC LIMIT 60`,
+              )
+              .all(skillId) as TrendRow[])
+          : hasWs
+            ? (this.db
+                .prepare(
+                  `SELECT id, skill_id, skill_version, benchmark_id, composite_score, pass_rate, safety, reliability, latency_ms, report_json, created_at
+                   FROM evaluation_runs WHERE workspace_id = ? ORDER BY created_at ASC LIMIT 100`,
+                )
+                .all(normalizeWorkspaceId(workspaceId)) as TrendRow[])
+            : (this.db
+                .prepare(
+                  `SELECT id, skill_id, skill_version, benchmark_id, composite_score, pass_rate, safety, reliability, latency_ms, report_json, created_at
+                   FROM evaluation_runs ORDER BY created_at ASC LIMIT 100`,
+                )
+                .all() as TrendRow[]);
 
     return rows.map((r) => {
       const parsed = JSON.parse(r.report_json) as EvaluationReport;
@@ -498,19 +660,21 @@ export class SqliteSkillStore implements SkillStore {
     });
   }
 
-  saveImportRecord(report: RepoAnalysisReport): ImportHistoryEntry {
+  saveImportRecord(report: RepoAnalysisReport, workspaceId?: string): ImportHistoryEntry {
     const id = `imp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const createdAt = new Date().toISOString();
+    const ws = normalizeWorkspaceId(workspaceId);
     this.db
       .prepare(
         `
         INSERT INTO import_records
-        (id, source_type, source_label, repository_url, files_scanned, proposed_count, report_json, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        (id, workspace_id, source_type, source_label, repository_url, files_scanned, proposed_count, report_json, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       `,
       )
       .run(
         id,
+        ws,
         report.sourceType,
         report.sourceLabel,
         report.repositoryUrl ?? null,
@@ -532,19 +696,35 @@ export class SqliteSkillStore implements SkillStore {
     };
   }
 
-  listImportRecords(limit: number = 20): ImportHistoryEntry[] {
-    const rows = this.db
-      .prepare("SELECT * FROM import_records ORDER BY created_at DESC LIMIT ?")
-      .all(limit) as Array<{
-      id: string;
-      source_type: RepoAnalysisReport["sourceType"];
-      source_label: string;
-      repository_url: string | null;
-      files_scanned: number;
-      proposed_count: number;
-      report_json: string;
-      created_at: string;
-    }>;
+  listImportRecords(limit: number = 20, workspaceId?: string): ImportHistoryEntry[] {
+    const hasWs = Boolean(workspaceId && workspaceId !== "all");
+    const rows = hasWs
+      ? (this.db
+          .prepare(
+            "SELECT * FROM import_records WHERE workspace_id = ? ORDER BY created_at DESC LIMIT ?",
+          )
+          .all(normalizeWorkspaceId(workspaceId), limit) as Array<{
+          id: string;
+          source_type: RepoAnalysisReport["sourceType"];
+          source_label: string;
+          repository_url: string | null;
+          files_scanned: number;
+          proposed_count: number;
+          report_json: string;
+          created_at: string;
+        }>)
+      : (this.db
+          .prepare("SELECT * FROM import_records ORDER BY created_at DESC LIMIT ?")
+          .all(limit) as Array<{
+          id: string;
+          source_type: RepoAnalysisReport["sourceType"];
+          source_label: string;
+          repository_url: string | null;
+          files_scanned: number;
+          proposed_count: number;
+          report_json: string;
+          created_at: string;
+        }>);
 
     return rows.map((r) => ({
       id: r.id,
@@ -558,10 +738,15 @@ export class SqliteSkillStore implements SkillStore {
     }));
   }
 
-  getDependencyGraph(): DependencyGraphReport {
-    const rows = this.db
-      .prepare("SELECT manifest_json FROM skills ORDER BY id ASC")
-      .all() as Array<{ manifest_json: string }>;
+  getDependencyGraph(workspaceId?: string): DependencyGraphReport {
+    const rows =
+      workspaceId && workspaceId !== "all"
+        ? (this.db
+            .prepare("SELECT manifest_json FROM skills WHERE workspace_id = ? ORDER BY id ASC")
+            .all(normalizeWorkspaceId(workspaceId)) as Array<{ manifest_json: string }>)
+        : (this.db.prepare("SELECT manifest_json FROM skills ORDER BY id ASC").all() as Array<{
+            manifest_json: string;
+          }>);
     const skills = rows.map((r) => JSON.parse(r.manifest_json) as SkillPackage);
     return buildDependencyGraph(skills);
   }

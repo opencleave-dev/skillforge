@@ -3,7 +3,9 @@ import {
   RUNTIME_TARGETS,
   type BenchmarkSuite,
   type CaseEvaluationResult,
+  type EvaluationRegressionReport,
   type EvaluationReport,
+  type EvaluationUsageSummary,
   type RuntimeCompatibilityScore,
   type RuntimeTarget,
   type SandboxStatus,
@@ -13,7 +15,7 @@ import {
 } from "../types.js";
 import { validateSkillPackage } from "../schema/validator.js";
 
-export const EVAL_CONFIG_VERSION = "eval-config/2.0.0";
+export const EVAL_CONFIG_VERSION = "eval-config/3.0.0";
 
 export const BENCHMARK_SUITES: BenchmarkSuite[] = [
   {
@@ -99,6 +101,16 @@ export interface ModelAdapterInfo {
 export interface AdapterResponse {
   text: string;
   jsonKeys: string[];
+  usage?: Omit<EvaluationUsageSummary, "estimatedCostUsd">;
+}
+
+function estimateTokensFromChars(text: string): number {
+  return Math.max(1, Math.ceil(text.length / 4));
+}
+
+function estimateLlmCostUsd(promptTokens: number, completionTokens: number): number {
+  const usd = (promptTokens / 1_000_000) * 0.5 + (completionTokens / 1_000_000) * 1.5;
+  return Math.round(usd * 1_000_000) / 1_000_000;
 }
 
 export interface ModelAdapter {
@@ -187,6 +199,12 @@ export class DeterministicBuiltInAdapter implements ModelAdapter {
     return {
       text: synthesizedText,
       jsonKeys: extractContractOutputKeys(pkg),
+      usage: {
+        promptTokens: 0,
+        completionTokens: 0,
+        totalTokens: 0,
+        costMethod: "zero-local",
+      },
     };
   }
 }
@@ -237,6 +255,7 @@ export class OpenAICompatibleAdapter implements ModelAdapter {
   ): Promise<AdapterResponse> {
     const maxChars = options.maxOutputChars ?? 8000;
     const timeoutMs = options.timeoutMs ?? 12000;
+    const promptText = buildIsolatedEvaluationPrompt(pkg, input);
     const resp = await this.fetchImpl(`${this.baseUrl}/chat/completions`, {
       method: "POST",
       headers: {
@@ -249,7 +268,7 @@ export class OpenAICompatibleAdapter implements ModelAdapter {
         max_tokens: 600,
         messages: [
           { role: "system", content: "Return strictly valid JSON." },
-          { role: "user", content: buildIsolatedEvaluationPrompt(pkg, input) },
+          { role: "user", content: promptText },
         ],
       }),
       signal: AbortSignal.timeout(timeoutMs),
@@ -259,11 +278,27 @@ export class OpenAICompatibleAdapter implements ModelAdapter {
     }
     const payload = (await resp.json()) as {
       choices?: Array<{ message?: { content?: string } }>;
+      usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
     };
     const raw = (payload.choices?.[0]?.message?.content ?? "").slice(0, maxChars);
+    const apiReported =
+      typeof payload.usage?.prompt_tokens === "number" &&
+      typeof payload.usage?.completion_tokens === "number";
+    const promptTokens = apiReported
+      ? payload.usage!.prompt_tokens!
+      : estimateTokensFromChars(promptText);
+    const completionTokens = apiReported
+      ? payload.usage!.completion_tokens!
+      : estimateTokensFromChars(raw);
     return {
       text: raw,
       jsonKeys: parseAdapterJsonKeys(raw, []),
+      usage: {
+        promptTokens,
+        completionTokens,
+        totalTokens: payload.usage?.total_tokens ?? promptTokens + completionTokens,
+        costMethod: apiReported ? "api-reported" : "deterministic-char-estimate",
+      },
     };
   }
 }
@@ -309,6 +344,7 @@ export class GeminiAdapter implements ModelAdapter {
   ): Promise<AdapterResponse> {
     const maxChars = options.maxOutputChars ?? 8000;
     const timeoutMs = options.timeoutMs ?? 12000;
+    const promptText = buildIsolatedEvaluationPrompt(pkg, input);
     const url = `${this.baseUrl}/models/${encodeURIComponent(this.model)}:generateContent?key=${encodeURIComponent(this.apiKey)}`;
     const resp = await this.fetchImpl(url, {
       method: "POST",
@@ -322,7 +358,7 @@ export class GeminiAdapter implements ModelAdapter {
         contents: [
           {
             role: "user",
-            parts: [{ text: buildIsolatedEvaluationPrompt(pkg, input) }],
+            parts: [{ text: promptText }],
           },
         ],
       }),
@@ -333,11 +369,31 @@ export class GeminiAdapter implements ModelAdapter {
     }
     const payload = (await resp.json()) as {
       candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      usageMetadata?: {
+        promptTokenCount?: number;
+        candidatesTokenCount?: number;
+        totalTokenCount?: number;
+      };
     };
     const raw = (payload.candidates?.[0]?.content?.parts?.[0]?.text ?? "").slice(0, maxChars);
+    const apiReported =
+      typeof payload.usageMetadata?.promptTokenCount === "number" &&
+      typeof payload.usageMetadata?.candidatesTokenCount === "number";
+    const promptTokens = apiReported
+      ? payload.usageMetadata!.promptTokenCount!
+      : estimateTokensFromChars(promptText);
+    const completionTokens = apiReported
+      ? payload.usageMetadata!.candidatesTokenCount!
+      : estimateTokensFromChars(raw);
     return {
       text: raw,
       jsonKeys: parseAdapterJsonKeys(raw, []),
+      usage: {
+        promptTokens,
+        completionTokens,
+        totalTokens: payload.usageMetadata?.totalTokenCount ?? promptTokens + completionTokens,
+        costMethod: apiReported ? "api-reported" : "deterministic-char-estimate",
+      },
     };
   }
 }
@@ -548,6 +604,7 @@ function finalizeEvaluationReport(params: {
   validateInputFn: CompiledValidator | null;
   perturbationStable: boolean;
   caseResults: CaseEvaluationResult[];
+  usage: EvaluationUsageSummary;
   startTotalMs: number;
 }): EvaluationReport {
   const {
@@ -562,6 +619,7 @@ function finalizeEvaluationReport(params: {
     validateInputFn,
     perturbationStable,
     caseResults,
+    usage,
     startTotalMs,
   } = params;
 
@@ -777,6 +835,106 @@ function finalizeEvaluationReport(params: {
           : `Evaluated via ${adapter.info.id} in static-only mode; host execution strictly disabled.`,
       limitations,
     },
+    usage,
+  };
+}
+
+function summarizeRunUsage(
+  adapter: ModelAdapter,
+  responses: Array<AdapterResponse["usage"] | undefined>,
+): EvaluationUsageSummary {
+  if (adapter.info.mode === "deterministic-builtin") {
+    return {
+      promptTokens: 0,
+      completionTokens: 0,
+      totalTokens: 0,
+      estimatedCostUsd: 0,
+      costMethod: "zero-local",
+    };
+  }
+  let promptTokens = 0;
+  let completionTokens = 0;
+  let totalTokens = 0;
+  let allApiReported = responses.length > 0;
+  for (const u of responses) {
+    if (!u) {
+      allApiReported = false;
+      continue;
+    }
+    promptTokens += u.promptTokens;
+    completionTokens += u.completionTokens;
+    totalTokens += u.totalTokens;
+    if (u.costMethod !== "api-reported") {
+      allApiReported = false;
+    }
+  }
+  return {
+    promptTokens,
+    completionTokens,
+    totalTokens,
+    estimatedCostUsd: estimateLlmCostUsd(promptTokens, completionTokens),
+    costMethod: allApiReported ? "api-reported" : "deterministic-char-estimate",
+  };
+}
+
+/**
+ * Computes dimension deltas and case-level regressions/fixes between a baseline and current evaluation run.
+ */
+export function compareEvaluationRuns(
+  baseline: EvaluationReport,
+  current: EvaluationReport,
+): EvaluationRegressionReport {
+  const delta = (a: number, b: number) => Math.round((b - a) * 10) / 10;
+  const compositeDelta = delta(baseline.metrics.compositeScore, current.metrics.compositeScore);
+  const correctnessDelta = delta(baseline.metrics.correctness, current.metrics.correctness);
+  const safetyDelta = delta(baseline.metrics.safety, current.metrics.safety);
+  const reliabilityDelta = delta(baseline.metrics.reliability, current.metrics.reliability);
+  const passRateDelta = delta(baseline.metrics.passRate, current.metrics.passRate);
+  const latencyDeltaMs = delta(baseline.metrics.latencyMs, current.metrics.latencyMs);
+
+  const regressedDimensions: string[] = [];
+  if (compositeDelta < 0) regressedDimensions.push("composite");
+  if (correctnessDelta < 0) regressedDimensions.push("correctness");
+  if (safetyDelta < 0) regressedDimensions.push("safety");
+  if (reliabilityDelta < 0) regressedDimensions.push("reliability");
+  if (passRateDelta < 0) regressedDimensions.push("passRate");
+
+  const baseCases = new Map(baseline.caseResults.map((c) => [c.caseId, c]));
+  const caseRegressions: EvaluationRegressionReport["caseRegressions"] = [];
+  const caseFixes: EvaluationRegressionReport["caseFixes"] = [];
+
+  for (const cur of current.caseResults) {
+    const prev = baseCases.get(cur.caseId);
+    if (!prev) continue;
+    if (prev.passed && !cur.passed) {
+      caseRegressions.push({ caseId: cur.caseId, name: cur.name, details: cur.details });
+    } else if (!prev.passed && cur.passed) {
+      caseFixes.push({ caseId: cur.caseId, name: cur.name, details: cur.details });
+    }
+  }
+
+  const regressionDetected = regressedDimensions.length > 0 || caseRegressions.length > 0;
+  const summary = regressionDetected
+    ? `Regression detected across ${regressedDimensions.join(", ") || "cases"} (${caseRegressions.length} case regression(s)).`
+    : `No regressions detected (${compositeDelta >= 0 ? `+${compositeDelta}` : compositeDelta} composite delta, ${caseFixes.length} fix(es)).`;
+
+  return {
+    baselineId: baseline.id,
+    currentId: current.id,
+    skillId: current.skillId,
+    baselineVersion: baseline.skillVersion,
+    currentVersion: current.skillVersion,
+    compositeDelta,
+    correctnessDelta,
+    safetyDelta,
+    reliabilityDelta,
+    passRateDelta,
+    latencyDeltaMs,
+    regressedDimensions,
+    caseRegressions,
+    caseFixes,
+    regressionDetected,
+    summary,
   };
 }
 
@@ -808,9 +966,11 @@ export function evaluateSkillPackage(
   }
 
   const caseResults: CaseEvaluationResult[] = [];
+  const usageRecords: Array<AdapterResponse["usage"] | undefined> = [];
   for (const tc of pkg.tests) {
     const t0 = nowMs();
     const simulated = adapter.evaluateInstructionResponse(pkg, tc.input);
+    usageRecords.push(simulated.usage);
     const elapsed = Math.max(0.2, Math.round((nowMs() - t0) * 100) / 100);
     caseResults.push(
       evaluateSingleTestAssertions(
@@ -845,6 +1005,7 @@ export function evaluateSkillPackage(
     validateInputFn,
     perturbationStable,
     caseResults,
+    usage: summarizeRunUsage(adapter, usageRecords),
     startTotalMs: startTotal,
   });
 }
@@ -885,6 +1046,7 @@ export async function evaluateSkillPackageAsync(
   }
 
   const caseResults: CaseEvaluationResult[] = [];
+  const usageRecords: Array<AdapterResponse["usage"] | undefined> = [];
   for (const tc of pkg.tests) {
     const t0 = nowMs();
     try {
@@ -892,6 +1054,7 @@ export async function evaluateSkillPackageAsync(
         maxOutputChars: options.maxOutputChars,
         timeoutMs: options.adapterTimeoutMs,
       });
+      usageRecords.push(response.usage);
       const elapsed = Math.max(0.2, Math.round((nowMs() - t0) * 100) / 100);
       caseResults.push(
         evaluateSingleTestAssertions(
@@ -937,6 +1100,7 @@ export async function evaluateSkillPackageAsync(
     validateInputFn,
     perturbationStable,
     caseResults,
+    usage: summarizeRunUsage(adapter, usageRecords),
     startTotalMs: startTotal,
   });
 }

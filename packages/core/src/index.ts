@@ -7,5 +7,7 @@ export * from "./eval/evaluator.js";
 export * from "./packager/packager.js";
 export * from "./packager/signing.js";
 export * from "./packager/lockfile.js";
+export * from "./packager/bundle.js";
+export * from "./policy/policy-engine.js";
 export * from "./sandbox/sandbox.js";
 export * from "./seed/catalog.js";

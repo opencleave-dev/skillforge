@@ -40,12 +40,20 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return copy.buffer;
 }
 
-export async function computePublicKeyFingerprint(publicKeyPem: string): Promise<string> {
-  const spkiBytes = unwrapPem(publicKeyPem, "PUBLIC KEY");
-  const digest = await globalThis.crypto.subtle.digest("SHA-256", toArrayBuffer(spkiBytes));
+export async function sha256Bytes(bytes: Uint8Array): Promise<string> {
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", toArrayBuffer(bytes));
   return Array.from(new Uint8Array(digest))
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
+}
+
+export async function sha256Text(text: string): Promise<string> {
+  return sha256Bytes(new TextEncoder().encode(text));
+}
+
+export async function computePublicKeyFingerprint(publicKeyPem: string): Promise<string> {
+  const spkiBytes = unwrapPem(publicKeyPem, "PUBLIC KEY");
+  return sha256Bytes(spkiBytes);
 }
 
 /**
@@ -73,12 +81,15 @@ export async function generateSigningKeyPair(): Promise<SigningKeyPair> {
 }
 
 /**
- * Signs CHECKSUMS.sha256 using an Ed25519 PKCS8 private key PEM.
+ * Signs a canonical payload string using an Ed25519 PKCS8 private key PEM.
  */
-export async function signChecksumsPayload(
-  checksumsText: string,
+export async function signPayloadWithKey(
+  payloadText: string,
   privateKeyPem: string,
-  publicKeyPemOverride?: string,
+  options: {
+    signedFile?: PackageSignature["signedFile"] | string;
+    publicKeyPemOverride?: string;
+  } = {},
 ): Promise<PackageSignature> {
   const pkcs8Bytes = unwrapPem(privateKeyPem, "PRIVATE KEY");
   const privKey = await globalThis.crypto.subtle.importKey(
@@ -89,7 +100,7 @@ export async function signChecksumsPayload(
     ["sign"],
   );
 
-  let publicKeyPem = publicKeyPemOverride;
+  let publicKeyPem = options.publicKeyPemOverride;
   if (!publicKeyPem) {
     const jwk = await globalThis.crypto.subtle.exportKey("jwk", privKey);
     const derivedPub = await globalThis.crypto.subtle.importKey(
@@ -103,13 +114,13 @@ export async function signChecksumsPayload(
     publicKeyPem = wrapPem("PUBLIC KEY", spki);
   }
 
-  const data = new TextEncoder().encode(checksumsText);
+  const data = new TextEncoder().encode(payloadText);
   const sigBuf = await globalThis.crypto.subtle.sign("Ed25519", privKey, toArrayBuffer(data));
   const fingerprint = await computePublicKeyFingerprint(publicKeyPem);
 
   return {
     algorithm: "Ed25519",
-    signedFile: "CHECKSUMS.sha256",
+    signedFile: (options.signedFile ?? "CHECKSUMS.sha256") as PackageSignature["signedFile"],
     fingerprint,
     publicKeyPem,
     signatureBase64: uint8ToBase64(new Uint8Array(sigBuf)),
@@ -118,12 +129,27 @@ export async function signChecksumsPayload(
 }
 
 /**
- * Verifies a detached Ed25519 package signature over CHECKSUMS.sha256.
+ * Signs CHECKSUMS.sha256 using an Ed25519 PKCS8 private key PEM.
+ */
+export async function signChecksumsPayload(
+  checksumsText: string,
+  privateKeyPem: string,
+  publicKeyPemOverride?: string,
+): Promise<PackageSignature> {
+  return signPayloadWithKey(checksumsText, privateKeyPem, {
+    signedFile: "CHECKSUMS.sha256",
+    publicKeyPemOverride,
+  });
+}
+
+/**
+ * Verifies a detached Ed25519 signature over an expected payload string.
  */
 export async function verifyChecksumsSignature(
   checksumsText: string,
   signature: PackageSignature,
   expectedPublicKeyPem?: string,
+  expectedSignedFile: string = "CHECKSUMS.sha256",
 ): Promise<{ valid: boolean; fingerprint: string; errors: string[] }> {
   const errors: string[] = [];
 
@@ -132,9 +158,9 @@ export async function verifyChecksumsSignature(
     return { valid: false, fingerprint: "", errors };
   }
 
-  if (signature.signedFile !== "CHECKSUMS.sha256") {
+  if (signature.signedFile !== expectedSignedFile) {
     errors.push(
-      `Signature must cover 'CHECKSUMS.sha256', got '${String(signature.signedFile ?? "(missing)")}'.`,
+      `Signature must cover '${expectedSignedFile}', got '${String(signature.signedFile ?? "(missing)")}'.`,
     );
   }
 
